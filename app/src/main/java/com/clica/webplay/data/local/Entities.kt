@@ -1,0 +1,73 @@
+package com.clica.webplay.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+enum class ConnectionStatus { ONLINE, OFFLINE, SYNCING, ERROR }
+
+enum class MediaType(val label: String) {
+    MOVIE("Filmes"),
+    SERIES("Séries"),
+    LIVE_CHANNEL("Canais")
+}
+
+@Entity(tableName = "servers")
+data class ServerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val customName: String,
+    val hostUrl: String,
+    val username: String,
+    val password: String,
+    val isActive: Boolean = true,
+    val connectionStatus: ConnectionStatus = ConnectionStatus.ONLINE,
+    val lastSyncTimestamp: Long = 0L,
+    val moviesCount: Int = 0,
+    val seriesCount: Int = 0,
+    val channelsCount: Int = 0
+)
+
+@Entity(
+    tableName = "media_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = ServerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["serverId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("serverId"), Index("normalizedTitle"), Index("tmdbId")]
+)
+data class MediaItemEntity(
+    @PrimaryKey val compositeId: String,
+    val serverId: Long,
+    val remoteStreamId: String,
+    val title: String,
+    val normalizedTitle: String,
+    val tmdbId: String?,
+    val type: MediaType,
+    val category: String,
+    val posterUrl: String?,
+    val streamUrl: String,
+    val isAvailable: Boolean = true
+)
+
+@Entity(tableName = "watch_history")
+data class WatchHistoryEntity(
+    @PrimaryKey val contentGroupKey: String,
+    val lastPlayedServerId: Long,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class ContentSourceUiModel(
+    val compositeId: String,
+    val serverId: Long,
+    val serverName: String,
+    val connectionStatus: ConnectionStatus,
+    val isAvailable: Boolean,
+    val streamUrl: String
+)

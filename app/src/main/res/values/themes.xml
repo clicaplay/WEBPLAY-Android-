@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.WEBPLAY" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D0D0F</item>
+    </style>
+</resources>
