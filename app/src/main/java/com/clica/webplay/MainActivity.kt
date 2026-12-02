@@ -27,10 +27,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFFFF6D00),
-                    secondary = Color(0xFFE50914),
-                    background = Color(0xFF0D0D0F),
-                    surface = Color(0xFF18181C)
+                    primary = Color(0xFFE50914),       // Vermelho streaming premium
+                    onPrimary = Color.White,
+                    secondary = Color(0xFFB81D24),
+                    background = Color(0xFF08080A),    // Preto profundo
+                    surface = Color(0xFF141418),       // Grafite escuro
+                    surfaceVariant = Color(0xFF1E1E24),
+                    onBackground = Color.White,
+                    onSurface = Color.White
                 )
             ) {
                 val vm: WebplayMainViewModel = viewModel(factory = WebplayViewModelFactory(repository))
