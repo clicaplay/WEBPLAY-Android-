@@ -284,7 +284,7 @@ class IptvApiService {
     }
 
     companion object {
-        val errorMap = MutableStateFlow>(emptyMap())
+        val errorMap: MutableStateFlow<Map<Long, String>> = MutableStateFlow(emptyMap())
 
         fun setError(serverId: Long, message: String) {
             errorMap.value = errorMap.value + (serverId to message)
