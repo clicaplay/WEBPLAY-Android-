@@ -135,7 +135,7 @@ class IptvApiService {
     companion object {
         fun normalize(input: String): String {
             return Normalizer.normalize(input.lowercase().trim(), Normalizer.Form.NFD)
-                .replace("\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+                .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
         }
     }
 }
