@@ -1,15 +1,25 @@
 package com.clica.webplay.data.remote
 
+import android.util.JsonReader
+import android.util.JsonToken
 import com.clica.webplay.data.local.MediaItemEntity
 import com.clica.webplay.data.local.MediaType
 import com.clica.webplay.data.local.ServerEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
+import org.json.JSONObject
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.text.Normalizer
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 data class SyncCatalogResult(
     val items: List<MediaItemEntity>,
@@ -21,146 +31,280 @@ data class SyncCatalogResult(
 class IptvApiService {
 
     suspend fun fetchCatalog(server: ServerEntity): SyncCatalogResult = withContext(Dispatchers.IO) {
-        val rawHost = server.hostUrl.trim().trimEnd('/')
-        val cleanHost = if (rawHost.startsWith("http://") || rawHost.startsWith("https://")) {
-            rawHost
-        } else {
-            "http://$rawHost"
+        clearError(server.id)
+        try {
+            var rawHost = server.hostUrl.trim()
+            val apiIdx = rawHost.indexOf("/player_api.php", ignoreCase = true)
+            if (apiIdx != -1) rawHost = rawHost.substring(0, apiIdx)
+            val getIdx = rawHost.indexOf("/get.php", ignoreCase = true)
+            if (getIdx != -1) rawHost = rawHost.substring(0, getIdx)
+            rawHost = rawHost.trimEnd('/')
+
+            val cleanHost = if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
+                rawHost
+            } else {
+                "http://$rawHost"
+            }
+
+            val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
+            val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
+            val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
+
+            // 1. Valida autenticação
+            val authText = fetchSmallText(baseUrl)
+            val authObj = JSONObject(authText)
+            val userInfo = authObj.optJSONObject("user_info")
+            val isAuthOk = userInfo != null && (
+                userInfo.optInt("auth", 0) == 1 ||
+                userInfo.optString("auth", "").equals("1", ignoreCase = true) ||
+                userInfo.optString("auth", "").equals("true", ignoreCase = true) ||
+                userInfo.optString("status", "").equals("Active", ignoreCase = true)
+            )
+            if (!isAuthOk) {
+                throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
+            }
+
+            val items = mutableListOf<MediaItemEntity>()
+            val maxPerCategory = 2500
+
+            // 2. Lê cada categoria em streaming (baixo consumo de RAM)
+            val channelsCount = streamCategory(
+                urlStr = "$baseUrl&action=get_live_streams",
+                serverId = server.id,
+                cleanHost = cleanHost,
+                encUser = encUser,
+                encPass = encPass,
+                type = MediaType.LIVE_CHANNEL,
+                maxItems = maxPerCategory,
+                outList = items
+            )
+
+            val moviesCount = streamCategory(
+                urlStr = "$baseUrl&action=get_vod_streams",
+                serverId = server.id,
+                cleanHost = cleanHost,
+                encUser = encUser,
+                encPass = encPass,
+                type = MediaType.MOVIE,
+                maxItems = maxPerCategory,
+                outList = items
+            )
+
+            val seriesCount = streamCategory(
+                urlStr = "$baseUrl&action=get_series",
+                serverId = server.id,
+                cleanHost = cleanHost,
+                encUser = encUser,
+                encPass = encPass,
+                type = MediaType.SERIES,
+                maxItems = maxPerCategory,
+                outList = items
+            )
+
+            if (items.isEmpty()) {
+                throw IllegalStateException("Login Active, mas 0 itens retornados nas listas.")
+            }
+
+            SyncCatalogResult(items, moviesCount, seriesCount, channelsCount)
+        } catch (e: Throwable) {
+            val msg = e.message ?: e.javaClass.simpleName
+            setError(server.id, msg)
+            throw IllegalStateException(msg, e)
         }
-
-        val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
-        val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
-
-        val items = mutableListOf<MediaItemEntity>()
-        var moviesCount = 0
-        var seriesCount = 0
-        var channelsCount = 0
-
-        val vodJson = httpGet("$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_vod_streams")
-        val seriesJson = httpGet("$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_series")
-        val liveJson = httpGet("$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_live_streams")
-
-        if (vodJson != null && vodJson.trim().startsWith("[")) {
-            try {
-                val arr = JSONArray(vodJson)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val id = obj.optString("stream_id")
-                    val name = obj.optString("name", "Filme $id")
-                    val ext = obj.optString("container_extension", "mp4").ifBlank { "mp4" }
-                    val tmdb = obj.optString("tmdb").takeIf { it.isNotBlank() && it != "null" }
-                    items.add(
-                        MediaItemEntity(
-                            compositeId = "${server.id}_vod_$id",
-                            serverId = server.id,
-                            remoteStreamId = id,
-                            title = name,
-                            normalizedTitle = normalize(name),
-                            tmdbId = tmdb,
-                            type = MediaType.MOVIE,
-                            category = obj.optString("category_name", "Filmes").ifBlank { "Filmes" },
-                            posterUrl = obj.optString("stream_icon").takeIf { it.isNotBlank() },
-                            streamUrl = "$cleanHost/movie/$encUser/$encPass/$id.$ext",
-                            isAvailable = true
-                        )
-                    )
-                    moviesCount++
-                }
-            } catch (_: Exception) {}
-        }
-
-        if (seriesJson != null && seriesJson.trim().startsWith("[")) {
-            try {
-                val arr = JSONArray(seriesJson)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val id = obj.optString("series_id")
-                    val name = obj.optString("name", "Série $id")
-                    val tmdb = obj.optString("tmdb").takeIf { it.isNotBlank() && it != "null" }
-                    items.add(
-                        MediaItemEntity(
-                            compositeId = "${server.id}_ser_$id",
-                            serverId = server.id,
-                            remoteStreamId = id,
-                            title = name,
-                            normalizedTitle = normalize(name),
-                            tmdbId = tmdb,
-                            type = MediaType.SERIES,
-                            category = obj.optString("category_name", "Séries").ifBlank { "Séries" },
-                            posterUrl = obj.optString("cover").takeIf { it.isNotBlank() },
-                            streamUrl = "$cleanHost/series/$encUser/$encPass/$id.mp4",
-                            isAvailable = true
-                        )
-                    )
-                    seriesCount++
-                }
-            } catch (_: Exception) {}
-        }
-
-        if (liveJson != null && liveJson.trim().startsWith("[")) {
-            try {
-                val arr = JSONArray(liveJson)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val id = obj.optString("stream_id")
-                    val name = obj.optString("name", "Canal $id")
-                    items.add(
-                        MediaItemEntity(
-                            compositeId = "${server.id}_live_$id",
-                            serverId = server.id,
-                            remoteStreamId = id,
-                            title = name,
-                            normalizedTitle = normalize(name),
-                            tmdbId = null,
-                            type = MediaType.LIVE_CHANNEL,
-                            category = obj.optString("category_name", "TV ao Vivo").ifBlank { "TV ao Vivo" },
-                            posterUrl = obj.optString("stream_icon").takeIf { it.isNotBlank() },
-                            streamUrl = "$cleanHost/live/$encUser/$encPass/$id.m3u8",
-                            isAvailable = true
-                        )
-                    )
-                    channelsCount++
-                }
-            } catch (_: Exception) {}
-        }
-
-        if (items.isEmpty()) {
-            throw IllegalStateException("Nenhum conteúdo retornado por ${server.customName}")
-        }
-
-        SyncCatalogResult(items, moviesCount, seriesCount, channelsCount)
     }
 
-    private fun httpGet(urlStr: String, redirectsLeft: Int = 3): String? {
-        if (redirectsLeft < 0) return null
-        return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 60000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                setRequestProperty("Accept", "application/json, */*")
+    private fun streamCategory(
+        urlStr: String,
+        serverId: Long,
+        cleanHost: String,
+        encUser: String,
+        encPass: String,
+        type: MediaType,
+        maxItems: Int,
+        outList: MutableList<MediaItemEntity>
+    ): Int {
+        var count = 0
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openWithFallbackUserAgents(urlStr)
+            if (conn.responseCode !in 200..299) return 0
+
+            val defaultCat = when (type) {
+                MediaType.LIVE_CHANNEL -> "TV ao Vivo"
+                MediaType.MOVIE -> "Filmes"
+                MediaType.SERIES -> "Séries"
             }
-            val code = conn.responseCode
-            if (code in 301..308) {
-                val newLocation = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (!newLocation.isNullOrBlank()) {
-                    return httpGet(newLocation, redirectsLeft - 1)
+
+            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return 0
+                reader.beginArray()
+                while (reader.hasNext() && count < maxItems) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var streamId = ""
+                    var seriesId = ""
+                    var name = ""
+                    var ext = "mp4"
+                    var tmdb: String? = null
+                    var category = defaultCat
+                    var icon: String? = null
+
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        if (reader.peek() == JsonToken.NULL) {
+                            reader.nextNull()
+                            continue
+                        }
+                        when (key) {
+                            "stream_id" -> streamId = readAsString(reader)
+                            "series_id" -> seriesId = readAsString(reader)
+                            "name" -> name = readAsString(reader)
+                            "container_extension" -> ext = readAsString(reader).ifBlank { "mp4" }
+                            "tmdb" -> tmdb = readAsString(reader).takeIf { it.isNotBlank() && it != "null" && it != "0" }
+                            "category_name" -> category = readAsString(reader).ifBlank { defaultCat }
+                            "stream_icon", "cover" -> icon = readAsString(reader).takeIf { it.isNotBlank() }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+
+                    val finalId = if (type == MediaType.SERIES) seriesId.ifBlank { streamId } else streamId
+                    if (finalId.isBlank()) continue
+
+                    val finalName = name.ifBlank { "${type.label} $finalId" }
+                    val streamUrl = when (type) {
+                        MediaType.LIVE_CHANNEL -> "$cleanHost/live/$encUser/$encPass/$finalId.m3u8"
+                        MediaType.MOVIE -> "$cleanHost/movie/$encUser/$encPass/$finalId.$ext"
+                        MediaType.SERIES -> "$cleanHost/series/$encUser/$encPass/$finalId.mp4"
+                    }
+                    val prefix = when (type) {
+                        MediaType.LIVE_CHANNEL -> "live"
+                        MediaType.MOVIE -> "vod"
+                        MediaType.SERIES -> "ser"
+                    }
+
+                    outList.add(
+                        MediaItemEntity(
+                            compositeId = "${serverId}_${prefix}_$finalId",
+                            serverId = serverId,
+                            remoteStreamId = finalId,
+                            title = finalName,
+                            normalizedTitle = normalize(finalName),
+                            tmdbId = if (type == MediaType.LIVE_CHANNEL) null else tmdb,
+                            type = type,
+                            category = category,
+                            posterUrl = icon,
+                            streamUrl = streamUrl,
+                            isAvailable = true
+                        )
+                    )
+                    count++
                 }
             }
-            if (code in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            null
+        } catch (_: Throwable) {
+            // Falha isolada de uma categoria não derruba as demais
+        } finally {
+            conn?.disconnect()
         }
+        return count
+    }
+
+    private fun readAsString(reader: JsonReader): String {
+        return when (reader.peek()) {
+            JsonToken.STRING -> reader.nextString()
+            JsonToken.NUMBER -> reader.nextString()
+            JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+            JsonToken.NULL -> {
+                reader.nextNull()
+                ""
+            }
+            else -> {
+                reader.skipValue()
+                ""
+            }
+        }
+    }
+
+    private fun fetchSmallText(urlStr: String): String {
+        val conn = openWithFallbackUserAgents(urlStr)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("Servidor retornou HTTP $code")
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun openWithFallbackUserAgents(urlStr: String): HttpURLConnection {
+        val agents = listOf(
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "IPTVSmartersPro"
+        )
+        var lastConn: HttpURLConnection? = null
+        for (ua in agents) {
+            val conn = openFollowingRedirects(urlStr, ua, 5)
+            if (conn.responseCode in 200..299) return conn
+            lastConn?.disconnect()
+            lastConn = conn
+        }
+        return lastConn ?: throw IllegalStateException("Falha ao abrir conexão HTTP")
+    }
+
+    private fun openFollowingRedirects(urlStr: String, userAgent: String, redirectsLeft: Int): HttpURLConnection {
+        val url = URL(urlStr)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20000
+            readTimeout = 60000
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept", "*/*")
+        }
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = trustAllSocketFactory
+            conn.setHostnameVerifier { _, _ -> true }
+        }
+        val code = conn.responseCode
+        if (code in 301..308 && redirectsLeft > 0) {
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (!location.isNullOrBlank()) {
+                val resolved = URL(url, location).toString()
+                return openFollowingRedirects(resolved, userAgent, redirectsLeft - 1)
+            }
+        }
+        return conn
     }
 
     companion object {
+        val errorMap = MutableStateFlow>(emptyMap())
+
+        fun setError(serverId: Long, message: String) {
+            errorMap.value = errorMap.value + (serverId to message)
+        }
+
+        fun clearError(serverId: Long) {
+            errorMap.value = errorMap.value - serverId
+        }
+
+        private val trustAllSocketFactory by lazy {
+            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            SSLContext.getInstance("TLS").apply {
+                init(null, trustAll, SecureRandom())
+            }.socketFactory
+        }
+
         fun normalize(input: String): String {
             return Normalizer.normalize(input.lowercase().trim(), Normalizer.Form.NFD)
                 .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
