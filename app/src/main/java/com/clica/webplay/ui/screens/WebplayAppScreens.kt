@@ -7,7 +7,11 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.text.format.DateUtils
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,8 +30,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -56,12 +63,73 @@ import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 
+// Paleta Premium WEBPLAY (Inspirada em Netflix / Cinevo / Viaplay)
+private val BgDeepBlack = Color(0xFF08080A)
+private val BgGraphite = Color(0xFF141418)
+private val BgGraphiteLight = Color(0xFF1F1F26)
+private val AccentRed = Color(0xFFE50914)
+private val AccentRedDark = Color(0xFFB20710)
+private val TextSecondary = Color(0xFFA0A0AB)
+private val BorderSubtle = Color(0xFF2A2A34)
+
+private enum class NavSection(val label: String, val icon: ImageVector) {
+    HOME("Início", Icons.Default.Home),
+    LIVE_TV("TV ao Vivo", Icons.Default.LiveTv),
+    MOVIES("Filmes", Icons.Default.Movie),
+    SERIES("Séries", Icons.Default.Tv),
+    MY_LIST("Minha Lista", Icons.Default.Bookmark),
+    HISTORY("Histórico", Icons.Default.History),
+    SERVERS("Servidores", Icons.Default.Dns),
+    SETTINGS("Config.", Icons.Default.Settings)
+}
+
 @Composable
 fun WebplayRootApp(viewModel: WebplayMainViewModel) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
-    var showSourcesScreen by remember { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val isTvOrLargeScreen = configuration.screenWidthDp >= 600
+
+    var currentSection by remember { mutableStateOf(NavSection.HOME) }
+    var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
+
+    // Persistência leve local (SharedPreferences) para Minha Lista e Histórico recente sem alterar o banco Room
+    val prefs = remember { context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE) }
+    var myListIds by remember {
+        mutableStateOf(prefs.getStringSet("my_list", emptySet())?.toSet() ?: emptySet())
+    }
+    var recentHistoryIds by remember {
+        mutableStateOf(
+            prefs.getString("recent_history", "")
+                ?.split(",")
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+        )
+    }
+
+    fun toggleMyList(compositeId: String) {
+        val updated = if (compositeId in myListIds) myListIds - compositeId else myListIds + compositeId
+        myListIds = updated
+        prefs.edit().putStringSet("my_list", updated).apply()
+    }
+
+    fun recordRecentHistory(compositeId: String) {
+        val updated = (listOf(compositeId) + recentHistoryIds.filter { it != compositeId }).take(40)
+        recentHistoryIds = updated
+        prefs.edit().putString("recent_history", updated.joinToString(",")).apply()
+    }
+
+    // Sincroniza filtro de tipo do ViewModel conforme a aba selecionada
+    LaunchedEffect(currentSection) {
+        when (currentSection) {
+            NavSection.LIVE_TV -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+            NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
+            NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
+            else -> viewModel.selectMediaTypeFilter(null)
+        }
+    }
 
     when {
         activePlayback != null -> {
@@ -84,133 +152,1025 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 mediaItem = item,
                 compatibleSources = compatibleSources,
                 watchHistory = history,
+                isInMyList = item.compositeId in myListIds,
+                onToggleMyList = { toggleMyList(item.compositeId) },
                 onPlayFromSource = { source, resumeMs ->
+                    recordRecentHistory(item.compositeId)
                     activePlayback = Triple(item, source, resumeMs)
                 },
                 onBack = { selectedItem = null }
             )
         }
-        showSourcesScreen -> {
-            ContentSourcesScreen(
-                servers = state.servers,
-                onRefreshServer = viewModel::refreshServer,
-                onToggleServer = viewModel::toggleServerActive,
-                onAddServer = viewModel::addServer,
-                onBack = { showSourcesScreen = false }
-            )
-        }
         else -> {
-            UnifiedCatalogScreen(
-                servers = state.servers,
-                selectedServerId = state.selectedServerId,
-                selectedMediaType = state.selectedMediaType,
-                searchQuery = state.searchQuery,
-                catalogItems = state.catalogItems,
-                onSelectServer = viewModel::selectServerFilter,
-                onSelectMediaType = viewModel::selectMediaTypeFilter,
-                onSearchChange = viewModel::updateSearchQuery,
-                onOpenSourcesManager = { showSourcesScreen = true },
-                onOpenItemDetails = { selectedItem = it }
+            val mainContent: @Composable (Modifier) -> Unit = { contentModifier ->
+                Box(modifier = contentModifier.background(BgDeepBlack)) {
+                    when (currentSection) {
+                        NavSection.SERVERS -> {
+                            ContentSourcesScreen(
+                                servers = state.servers,
+                                onRefreshServer = viewModel::refreshServer,
+                                onToggleServer = viewModel::toggleServerActive,
+                                onAddServer = viewModel::addServer,
+                                onBack = { currentSection = NavSection.HOME }
+                            )
+                        }
+                        NavSection.SETTINGS -> {
+                            SettingsScreen(
+                                serversCount = state.servers.size,
+                                activeServersCount = state.servers.count { it.isActive },
+                                totalItemsCount = state.catalogItems.size,
+                                onOpenServers = { currentSection = NavSection.SERVERS }
+                            )
+                        }
+                        NavSection.MY_LIST -> {
+                            val savedItems = remember(state.catalogItems, myListIds) {
+                                state.catalogItems.filter { it.compositeId in myListIds }
+                            }
+                            SimpleCollectionScreen(
+                                title = "Minha Lista",
+                                subtitle = "Filmes, séries e canais salvos para assistir depois",
+                                items = savedItems,
+                                emptyMessage = "Sua lista está vazia. Toque em '+ Minha Lista' em qualquer título para salvar.",
+                                onOpenItem = { selectedItem = it }
+                            )
+                        }
+                        NavSection.HISTORY -> {
+                            val historyItems = remember(state.catalogItems, recentHistoryIds) {
+                                val map = state.catalogItems.associateBy { it.compositeId }
+                                recentHistoryIds.mapNotNull { map[it] }
+                            }
+                            SimpleCollectionScreen(
+                                title = "Continuar Assistindo & Histórico",
+                                subtitle = "Seus títulos reproduzidos recentemente",
+                                items = historyItems,
+                                emptyMessage = "Nenhum conteúdo assistido ainda.",
+                                onOpenItem = { selectedItem = it }
+                            )
+                        }
+                        NavSection.LIVE_TV -> {
+                            LiveTvEpgScreen(
+                                servers = state.servers,
+                                selectedServerId = state.selectedServerId,
+                                channels = state.catalogItems.filter { it.type == MediaType.LIVE_CHANNEL },
+                                onSelectServer = viewModel::selectServerFilter,
+                                onOpenChannel = { selectedItem = it },
+                                onOpenSearch = { showSearchOverlay = true }
+                            )
+                        }
+                        else -> {
+                            val historyItems = remember(state.catalogItems, recentHistoryIds) {
+                                val map = state.catalogItems.associateBy { it.compositeId }
+                                recentHistoryIds.mapNotNull { map[it] }
+                            }
+                            StreamingHomeScreen(
+                                section = currentSection,
+                                servers = state.servers,
+                                selectedServerId = state.selectedServerId,
+                                catalogItems = state.catalogItems,
+                                historyItems = historyItems,
+                                myListIds = myListIds,
+                                onSelectServer = viewModel::selectServerFilter,
+                                onToggleMyList = { toggleMyList(it) },
+                                onOpenItemDetails = { selectedItem = it },
+                                onOpenSearch = { showSearchOverlay = true },
+                                onOpenServers = { currentSection = NavSection.SERVERS },
+                                onQuickPlay = { item ->
+                                    selectedItem = item
+                                }
+                            )
+                        }
+                    }
+
+                    // Overlay de Busca Global Inteligente
+                    if (showSearchOverlay) {
+                        GlobalSearchOverlay(
+                            query = state.searchQuery,
+                            servers = state.servers,
+                            selectedServerId = state.selectedServerId,
+                            results = state.catalogItems,
+                            onQueryChange = viewModel::updateSearchQuery,
+                            onSelectServer = viewModel::selectServerFilter,
+                            onOpenItem = {
+                                showSearchOverlay = false
+                                selectedItem = it
+                            },
+                            onClose = {
+                                viewModel.updateSearchQuery("")
+                                showSearchOverlay = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (isTvOrLargeScreen) {
+                // Layout Android TV / Tablet: Menu Lateral Elegante com Foco
+                Row(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
+                    TvSideNavigationRail(
+                        currentSection = currentSection,
+                        onSelectSection = { currentSection = it },
+                        onOpenSearch = { showSearchOverlay = true }
+                    )
+                    mainContent(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                // Layout Mobile: Barra de Navegação Inferior Moderna
+                Scaffold(
+                    containerColor = BgDeepBlack,
+                    bottomBar = {
+                        MobileBottomNavBar(
+                            currentSection = currentSection,
+                            onSelectSection = { currentSection = it }
+                        )
+                    }
+                ) { padding ->
+                    mainContent(Modifier.fillMaxSize().padding(padding))
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// NAVEGAÇÃO ANDROID TV (MENU LATERAL) & MOBILE (BARRA INFERIOR)
+// ============================================================================
+
+@Composable
+private fun TvSideNavigationRail(
+    currentSection: NavSection,
+    onSelectSection: (NavSection) -> Unit,
+    onOpenSearch: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(84.dp)
+            .fillMaxHeight()
+            .background(Color(0xFF0B0B0E))
+            .border(width = 1.dp, color = Color(0xFF18181F))
+            .padding(vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Image(
+                painter = painterResource(id = R.drawable.logo_clica),
+                contentDescription = "WEBPLAY",
+                modifier = Modifier.size(40.dp).clip(CircleShape)
+            )
+            Spacer(Modifier.height(10.dp))
+            TvRailItem(
+                icon = Icons.Default.Search,
+                label = "Buscar",
+                selected = false,
+                onClick = onOpenSearch
+            )
+            NavSection.entries.filter { it != NavSection.SETTINGS }.forEach { section ->
+                TvRailItem(
+                    icon = section.icon,
+                    label = section.label,
+                    selected = currentSection == section,
+                    onClick = { onSelectSection(section) }
+                )
+            }
+        }
+        TvRailItem(
+            icon = NavSection.SETTINGS.icon,
+            label = NavSection.SETTINGS.label,
+            selected = currentSection == NavSection.SETTINGS,
+            onClick = { onSelectSection(NavSection.SETTINGS) }
+        )
+    }
+}
+
+@Composable
+private fun TvRailItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.12f else 1f, animationSpec = tween(150), label = "railScale")
+
+    Box(
+        modifier = Modifier
+            .scale(scale)
+            .size(width = 64.dp, height = 46.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    isFocused -> AccentRed.copy(alpha = 0.25f)
+                    selected -> Color(0xFF1C1C24)
+                    else -> Color.Transparent
+                }
+            )
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = if (isFocused) AccentRed else Color.Transparent,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(22.dp)
+                        .background(AccentRed, RoundedCornerShape(2.dp))
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected || isFocused) Color.White else TextSecondary,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
 }
 
 @Composable
-fun UnifiedCatalogScreen(
+private fun MobileBottomNavBar(
+    currentSection: NavSection,
+    onSelectSection: (NavSection) -> Unit
+) {
+    var showMoreMenu by remember { mutableStateOf(false) }
+
+    NavigationBar(
+        containerColor = Color(0xFF0C0C10),
+        tonalElevation = 0.dp
+    ) {
+        val primaryTabs = listOf(NavSection.HOME, NavSection.LIVE_TV, NavSection.MOVIES, NavSection.SERIES)
+        primaryTabs.forEach { section ->
+            val selected = currentSection == section
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelectSection(section) },
+                icon = {
+                    Icon(
+                        imageVector = section.icon,
+                        contentDescription = section.label,
+                        tint = if (selected) AccentRed else TextSecondary
+                    )
+                },
+                label = {
+                    Text(
+                        text = section.label,
+                        color = if (selected) Color.White else TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFF1C1C24))
+            )
+        }
+
+        // Aba "Mais" para acessar Minha Lista, Histórico, Servidores e Configurações
+        val isMoreSelected = currentSection in listOf(NavSection.MY_LIST, NavSection.HISTORY, NavSection.SERVERS, NavSection.SETTINGS)
+        Box {
+            NavigationBarItem(
+                selected = isMoreSelected,
+                onClick = { showMoreMenu = true },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Mais",
+                        tint = if (isMoreSelected) AccentRed else TextSecondary
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Mais",
+                        color = if (isMoreSelected) Color.White else TextSecondary,
+                        fontSize = 11.sp
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFF1C1C24))
+            )
+            DropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false },
+                modifier = Modifier.background(BgGraphite)
+            ) {
+                listOf(NavSection.MY_LIST, NavSection.HISTORY, NavSection.SERVERS, NavSection.SETTINGS).forEach { sec ->
+                    DropdownMenuItem(
+                        text = { Text(sec.label, color = Color.White) },
+                        leadingIcon = { Icon(sec.icon, contentDescription = null, tint = AccentRed) },
+                        onClick = {
+                            showMoreMenu = false
+                            onSelectSection(sec)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// TELA INICIAL PREMIUM (HERO BANNER + CONTINUAR ASSISTINDO + TOP 10 + CARROSSÉIS)
+// ============================================================================
+
+@Composable
+private fun StreamingHomeScreen(
+    section: NavSection,
     servers: List<ServerEntity>,
     selectedServerId: Long?,
-    selectedMediaType: MediaType?,
-    searchQuery: String,
     catalogItems: List<MediaItemEntity>,
+    historyItems: List<MediaItemEntity>,
+    myListIds: Set<String>,
     onSelectServer: (Long?) -> Unit,
-    onSelectMediaType: (MediaType?) -> Unit,
-    onSearchChange: (String) -> Unit,
-    onOpenSourcesManager: () -> Unit,
-    onOpenItemDetails: (MediaItemEntity) -> Unit
+    onToggleMyList: (String) -> Unit,
+    onOpenItemDetails: (MediaItemEntity) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenServers: () -> Unit,
+    onQuickPlay: (MediaItemEntity) -> Unit
 ) {
-    // Agrupamento dinâmico por categorias reais vindas dos servidores
+    val featuredItem = remember(catalogItems) {
+        catalogItems.firstOrNull { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL }
+            ?: catalogItems.firstOrNull()
+    }
+
     val categories = remember(catalogItems) {
         catalogItems.map { it.category }.distinct().sorted()
     }
-    var selectedCategory by remember(selectedServerId, selectedMediaType) {
-        mutableStateOf<String?>(null)
+    var selectedCategory by remember(selectedServerId, section) { mutableStateOf<String?>(null) }
+
+    val filteredItems = remember(catalogItems, selectedCategory) {
+        if (selectedCategory == null) catalogItems else catalogItems.filter { it.category == selectedCategory }
     }
-    LaunchedEffect(categories) {
-        if (selectedCategory != null && selectedCategory !in categories) {
-            selectedCategory = null
+    val groupedByCategory = remember(filteredItems) {
+        filteredItems.groupBy { it.category }
+    }
+
+    val popularMovies = remember(catalogItems) {
+        catalogItems.filter { it.type == MediaType.MOVIE }.take(10)
+    }
+    val featuredSeries = remember(catalogItems) {
+        catalogItems.filter { it.type == MediaType.SERIES }.take(15)
+    }
+    val recentlyAdded = remember(catalogItems) {
+        catalogItems.reversed().take(15)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(BgDeepBlack),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        // 1. HERO BANNER CINEMATOGRÁFICO (Com Top Bar Flutuante sobre o Banner)
+        item(key = "hero_banner") {
+            Box(modifier = Modifier.fillMaxWidth().height(430.dp)) {
+                if (featuredItem != null) {
+                    HeroBannerContent(
+                        item = featuredItem,
+                        isInMyList = featuredItem.compositeId in myListIds,
+                        onPlay = { onQuickPlay(featuredItem) },
+                        onToggleMyList = { onToggleMyList(featuredItem.compositeId) },
+                        onInfo = { onOpenItemDetails(featuredItem) }
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(BgGraphite),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Image(
+                                painter = painterResource(id = R.drawable.logo_clica),
+                                contentDescription = "WEBPLAY",
+                                modifier = Modifier.size(64.dp).clip(CircleShape)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text("Carregue um servidor em Fontes", color = TextSecondary)
+                        }
+                    }
+                }
+
+                // Barra Superior Flutuante (Logo + Seletor de Servidor + Busca)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.logo_clica),
+                            contentDescription = "WEBPLAY",
+                            modifier = Modifier.size(34.dp).clip(CircleShape)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = if (section == NavSection.HOME) "WEBPLAY" else section.label.uppercase(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            letterSpacing = 1.sp
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Default.Search, contentDescription = "Buscar", tint = Color.White)
+                        }
+                        IconButton(onClick = onOpenServers) {
+                            Icon(Icons.Default.Dns, contentDescription = "Servidores", tint = AccentRed)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. FILTRO ELEGANTE DE SERVIDORES & CATEGORIAS
+        item(key = "server_filter_bar") {
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        PremiumFilterPill(
+                            text = "Todos Servidores",
+                            selected = selectedServerId == null,
+                            onClick = { onSelectServer(null) }
+                        )
+                    }
+                    items(servers.filter { it.isActive }) { server ->
+                        PremiumFilterPill(
+                            text = server.customName,
+                            selected = selectedServerId == server.id,
+                            statusOnline = server.connectionStatus == ConnectionStatus.ONLINE,
+                            onClick = { onSelectServer(server.id) }
+                        )
+                    }
+                }
+
+                if (categories.size > 1) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            PremiumFilterPill(
+                                text = "Todas Categorias",
+                                selected = selectedCategory == null,
+                                onClick = { selectedCategory = null }
+                            )
+                        }
+                        items(categories) { cat ->
+                            PremiumFilterPill(
+                                text = cat,
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. CONTINUAR ASSISTINDO (Se houver histórico)
+        if (historyItems.isNotEmpty() && selectedCategory == null) {
+            item(key = "continue_watching") {
+                SectionCarousel(
+                    title = "Continuar Assistindo",
+                    items = historyItems,
+                    isWideCard = true,
+                    onOpenItem = onOpenItemDetails
+                )
+            }
+        }
+
+        // 4. TOP 10 POPULARES (Estilo Cinevo / Netflix com números grandes vermelhos)
+        if (section == NavSection.HOME && popularMovies.size >= 3 && selectedCategory == null) {
+            item(key = "top_10_section") {
+                TopTenCarousel(
+                    title = "TOP 10 EM ALTA HOJE",
+                    items = popularMovies,
+                    onOpenItem = onOpenItemDetails
+                )
+            }
+        }
+
+        // 5. ADICIONADOS RECENTEMENTE
+        if (section == NavSection.HOME && recentlyAdded.isNotEmpty() && selectedCategory == null) {
+            item(key = "recently_added") {
+                SectionCarousel(
+                    title = "Adicionados Recentemente",
+                    items = recentlyAdded,
+                    onOpenItem = onOpenItemDetails
+                )
+            }
+        }
+
+        // 6. SÉRIES EM DESTAQUE
+        if (section == NavSection.HOME && featuredSeries.isNotEmpty() && selectedCategory == null) {
+            item(key = "featured_series") {
+                SectionCarousel(
+                    title = "Séries em Destaque",
+                    items = featuredSeries,
+                    onOpenItem = onOpenItemDetails
+                )
+            }
+        }
+
+        // 7. CARROSSÉIS HORIZONTAIS POR CATEGORIA REAL DO SERVIDOR
+        groupedByCategory.forEach { (categoryName, itemsInCat) ->
+            item(key = "cat_row_$categoryName") {
+                SectionCarousel(
+                    title = categoryName,
+                    subtitle = "${itemsInCat.size} títulos",
+                    items = itemsInCat.take(30),
+                    onOpenItem = onOpenItemDetails
+                )
+            }
         }
     }
+}
 
-    val filteredByCategory = remember(catalogItems, selectedCategory) {
-        if (selectedCategory == null) catalogItems
-        else catalogItems.filter { it.category == selectedCategory }
-    }
+@Composable
+private fun HeroBannerContent(
+    item: MediaItemEntity,
+    isInMyList: Boolean,
+    onPlay: () -> Unit,
+    onToggleMyList: () -> Unit,
+    onInfo: () -> Unit
+) {
+    val context = LocalContext.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (!item.posterUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(item.posterUrl)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                error = { Box(Modifier.fillMaxSize().background(BgGraphite)) }
+            )
+        } else {
+            Box(Modifier.fillMaxSize().background(BgGraphite))
+        }
 
-    val groupedByCategory = remember(filteredByCategory) {
-        filteredByCategory.groupBy { it.category }
+        // Gradiente cinematográfico escuro na base e laterais
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Black.copy(alpha = 0.45f),
+                            0.45f to Color.Transparent,
+                            0.78f to BgDeepBlack.copy(alpha = 0.85f),
+                            1.0f to BgDeepBlack
+                        )
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .background(AccentRed, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = item.type.label.uppercase(),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = item.category,
+                    color = Color(0xFFD0D0DA),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 32.sp
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Botão ASSISTIR (Vermelho Netflix)
+                Button(
+                    onClick = onPlay,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 11.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("ASSISTIR", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                }
+
+                // Botão MINHA LISTA
+                OutlinedButton(
+                    onClick = onToggleMyList,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isInMyList) "NA LISTA" else "MINHA LISTA",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+
+                // Botão Info
+                IconButton(
+                    onClick = onInfo,
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = "Detalhes", tint = Color.White)
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun PremiumFilterPill(
+    text: String,
+    selected: Boolean,
+    statusOnline: Boolean? = null,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(20.dp),
+        color = when {
+            selected -> AccentRed
+            isFocused -> BgGraphiteLight
+            else -> BgGraphite
+        },
+        border = BorderStroke(
+            width = if (isFocused) 1.5.dp else 1.dp,
+            color = when {
+                selected -> AccentRed
+                isFocused -> Color.White
+                else -> BorderSubtle
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (statusOnline != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(if (statusOnline) Color(0xFF00E676) else Color(0xFFFF5252), CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                color = if (selected) Color.White else Color(0xFFD5D5DF),
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionCarousel(
+    title: String,
+    subtitle: String? = null,
+    items: List<MediaItemEntity>,
+    isWideCard: Boolean = false,
+    onOpenItem: (MediaItemEntity) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 20.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(text = subtitle, color = TextSecondary, fontSize = 12.sp)
+            }
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(items, key = { it.compositeId }) { item ->
+                if (isWideCard) {
+                    WideContinueWatchingCard(item = item, onClick = { onOpenItem(item) })
+                } else {
+                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopTenCarousel(
+    title: String,
+    items: List<MediaItemEntity>,
+    onOpenItem: (MediaItemEntity) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "TOP 10",
+                color = AccentRed,
+                fontWeight = FontWeight.Black,
+                fontSize = 20.sp,
+                letterSpacing = 1.sp
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = title.removePrefix("TOP 10").trim(),
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(items, key = { _, it -> "top_${it.compositeId}" }) { index, item ->
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "${index + 1}",
+                        color = AccentRed.copy(alpha = 0.85f),
+                        fontSize = 54.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.offset(x = 6.dp, y = 6.dp)
+                    )
+                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PremiumPosterCard(
+    item: MediaItemEntity,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.07f else 1f, animationSpec = tween(160), label = "cardScale")
+
+    Column(
+        modifier = modifier
+            .width(136.dp)
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(BgGraphite)
+                .border(
+                    width = if (isFocused) 2.5.dp else 1.dp,
+                    color = if (isFocused) AccentRed else BorderSubtle.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!item.posterUrl.isNullOrBlank()) {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = {
+                        CircularProgressIndicator(
+                            color = AccentRed,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    error = { MediaFallbackIcon(item.type) }
+                )
+            } else {
+                MediaFallbackIcon(item.type)
+            }
+
+            // Gradiente sutil na base do pôster
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(55.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                        )
+                    )
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.title,
+            color = if (isFocused) Color.White else Color(0xFFE2E2EA),
+            fontSize = 13.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun WideContinueWatchingCard(
+    item: MediaItemEntity,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, animationSpec = tween(150), label = "wideScale")
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0D0D0F))
+            .width(210.dp)
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .background(BgGraphite)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) AccentRed else BorderSubtle,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     ) {
-        // Barra Superior com Logo CLICA e botão Fontes
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Box(
+            modifier = Modifier.fillMaxWidth().height(118.dp).background(BgGraphiteLight),
+            contentAlignment = Alignment.Center
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(id = R.drawable.logo_clica),
-                    contentDescription = "Logo CLICA",
-                    modifier = Modifier.size(36.dp).clip(CircleShape)
+            if (!item.posterUrl.isNullOrBlank()) {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(context).data(item.posterUrl).crossfade(true).build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    error = { MediaFallbackIcon(item.type) }
                 )
-                Spacer(Modifier.width(10.dp))
-                Text("WEBPLAY", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+            } else {
+                MediaFallbackIcon(item.type)
             }
-            FilledTonalButton(
-                onClick = onOpenSourcesManager,
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF1E1E24))
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Dns, contentDescription = null, tint = Color(0xFFFF6D00), modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Fontes", color = Color.White, fontSize = 13.sp)
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+            }
+
+            // Barra de progresso vermelha na base
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color.White.copy(alpha = 0.25f))
+            ) {
+                Box(modifier = Modifier.fillMaxWidth(0.45f).fillMaxHeight().background(AccentRed))
             }
         }
-
-        // Busca Global Inteligente
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            placeholder = { Text("Buscar filmes, séries ou canais...", color = Color.Gray, fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color.Gray) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Limpar", tint = Color.Gray)
-                    }
-                }
-            },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedContainerColor = Color(0xFF18181C),
-                unfocusedContainerColor = Color(0xFF18181C),
-                focusedBorderColor = Color(0xFFFF6D00),
-                unfocusedBorderColor = Color(0xFF2A2A32)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+        Text(
+            text = item.title,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         )
+    }
+}
 
-        Spacer(Modifier.height(8.dp))
+// ============================================================================
+// TELA DE TV AO VIVO (ESTILO GUIA MODERNO / EPG COM SELO LIVE)
+// ============================================================================
+
+@Composable
+private fun LiveTvEpgScreen(
+    servers: List<ServerEntity>,
+    selectedServerId: Long?,
+    channels: List<MediaItemEntity>,
+    onSelectServer: (Long?) -> Unit,
+    onOpenChannel: (MediaItemEntity) -> Unit,
+    onOpenSearch: () -> Unit
+) {
+    val context = LocalContext.current
+    val categories = remember(channels) { channels.map { it.category }.distinct().sorted() }
+    var selectedCategory by remember(selectedServerId) { mutableStateOf<String?>(null) }
+
+    val visibleChannels = remember(channels, selectedCategory) {
+        if (selectedCategory == null) channels else channels.filter { it.category == selectedCategory }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
+        // Cabeçalho TV ao Vivo
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .background(AccentRed, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("• AO VIVO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("TV ao Vivo", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onOpenSearch) {
+                Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
+            }
+        }
 
         // Filtro por Servidor
         LazyRow(
@@ -218,125 +1178,99 @@ fun UnifiedCatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                FilterChip(
-                    selected = selectedServerId == null,
-                    onClick = { onSelectServer(null) },
-                    label = { Text("Todos servidores") }
-                )
+                PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) }
             }
-            items(servers.filter { it.isActive }) { server ->
-                FilterChip(
-                    selected = selectedServerId == server.id,
-                    onClick = { onSelectServer(server.id) },
-                    label = { Text(server.customName) }
-                )
+            items(servers.filter { it.isActive }) { srv ->
+                PremiumFilterPill(
+                    text = srv.customName,
+                    selected = selectedServerId == srv.id,
+                    statusOnline = srv.connectionStatus == ConnectionStatus.ONLINE
+                ) { onSelectServer(srv.id) }
             }
         }
 
-        // Filtro por Tipo (Tudo, Filmes, Séries, Canais)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = selectedMediaType == null,
-                    onClick = { onSelectMediaType(null) },
-                    label = { Text("Tudo") }
-                )
-            }
-            items(MediaType.entries) { type ->
-                FilterChip(
-                    selected = selectedMediaType == type,
-                    onClick = { onSelectMediaType(type) },
-                    label = { Text(type.label) }
-                )
-            }
-        }
-
-        // Filtro por Categorias Reais do Servidor
-        if (categories.size > 1) {
+        // Abas de Categorias de Canais
+        if (categories.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    FilterChip(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
-                        label = { Text("Todas categorias") }
-                    )
+                    PremiumFilterPill("Todos Canais", selectedCategory == null) { selectedCategory = null }
                 }
                 items(categories) { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(cat, maxLines = 1) }
-                    )
+                    PremiumFilterPill(cat, selectedCategory == cat) { selectedCategory = cat }
                 }
             }
         }
 
-        // Exibição do Catálogo: Carrosséis por Categoria (estilo Netflix) ou Grade quando filtrado
-        if (filteredByCategory.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhum conteúdo encontrado para o filtro selecionado.", color = Color.Gray)
-            }
-        } else if (searchQuery.isNotBlank() || selectedCategory != null) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 128.dp),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(filteredByCategory, key = { it.compositeId }) { item ->
-                    MediaPosterCard(item = item, onClick = { onOpenItemDetails(item) })
-                }
+        Spacer(Modifier.height(12.dp))
+
+        if (visibleChannels.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Nenhum canal disponível nesta categoria.", color = TextSecondary)
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.fillMaxSize()
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                groupedByCategory.forEach { (categoryName, itemsInCategory) ->
-                    item(key = "cat_$categoryName") {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                items(visibleChannels, key = { it.compositeId }) { channel ->
+                    Surface(
+                        onClick = { onOpenChannel(channel) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = BgGraphite,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BgGraphiteLight),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = categoryName,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = { selectedCategory = categoryName }) {
-                                    Text(
-                                        text = "Ver todos (${itemsInCategory.size})",
-                                        color = Color(0xFFFF6D00),
-                                        fontSize = 12.sp
+                                if (!channel.posterUrl.isNullOrBlank()) {
+                                    SubcomposeAsyncImage(
+                                        model = ImageRequest.Builder(context).data(channel.posterUrl).crossfade(true).build(),
+                                        contentDescription = channel.title,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().padding(4.dp),
+                                        error = { Icon(Icons.Default.LiveTv, contentDescription = null, tint = AccentRed) }
                                     )
+                                } else {
+                                    Icon(Icons.Default.LiveTv, contentDescription = null, tint = AccentRed)
                                 }
                             }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = channel.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = channel.category,
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(AccentRed.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                items(itemsInCategory.take(30), key = { it.compositeId }) { item ->
-                                    MediaPosterCard(
-                                        item = item,
-                                        modifier = Modifier.width(126.dp),
-                                        onClick = { onOpenItemDetails(item) }
-                                    )
-                                }
+                                Text("LIVE", color = AccentRed, fontSize = 10.sp, fontWeight = FontWeight.Black)
                             }
                         }
                     }
@@ -346,78 +1280,146 @@ fun UnifiedCatalogScreen(
     }
 }
 
-@Composable
-fun MediaPosterCard(
-    item: MediaItemEntity,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF18181C)),
-        shape = RoundedCornerShape(10.dp),
-        modifier = modifier
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(175.dp)
-                    .background(Color(0xFF22222A)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!item.posterUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(item.posterUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        loading = {
-                            CircularProgressIndicator(
-                                color = Color(0xFFFF6D00),
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        error = {
-                            MediaFallbackIcon(item.type)
-                        }
-                    )
-                } else {
-                    MediaFallbackIcon(item.type)
-                }
+// ============================================================================
+// MINHA LISTA, HISTÓRICO, CONFIGURAÇÕES E BUSCA GLOBAL OVERLAY
+// ============================================================================
 
-                // Selo discreto do tipo de mídia no canto superior
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = item.type.label,
-                        color = Color(0xFFFFAB40),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+@Composable
+private fun SimpleCollectionScreen(
+    title: String,
+    subtitle: String,
+    items: List<MediaItemEntity>,
+    emptyMessage: String,
+    onOpenItem: (MediaItemEntity) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack).padding(16.dp)) {
+        Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+        Text(subtitle, color = TextSecondary, fontSize = 13.sp)
+        Spacer(Modifier.height(16.dp))
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(emptyMessage, color = TextSecondary, fontSize = 14.sp)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 132.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(items, key = { it.compositeId }) { item ->
+                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
                 }
             }
+        }
+    }
+}
 
-            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    maxLines = 2,
-                    minLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+@Composable
+private fun SettingsScreen(
+    serversCount: Int,
+    activeServersCount: Int,
+    totalItemsCount: Int,
+    onOpenServers: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(id = R.drawable.logo_clica),
+                contentDescription = "WEBPLAY",
+                modifier = Modifier.size(44.dp).clip(CircleShape)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Configurações WEBPLAY", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                Text("Interface Premium • Mobile & Android TV", color = TextSecondary, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BgGraphite),
+            border = BorderStroke(1.dp, BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Resumo do Catálogo", color = AccentRed, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Servidores cadastrados: $serversCount ($activeServersCount ativos)", color = Color.White, fontSize = 14.sp)
+                Text("Títulos unificados disponíveis: $totalItemsCount", color = Color.White, fontSize = 14.sp)
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onOpenServers,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Icon(Icons.Default.Dns, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Gerenciar Fontes de Conteúdo", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSearchOverlay(
+    query: String,
+    servers: List<ServerEntity>,
+    selectedServerId: Long?,
+    results: List<MediaItemEntity>,
+    onQueryChange: (String) -> Unit,
+    onSelectServer: (Long?) -> Unit,
+    onOpenItem: (MediaItemEntity) -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgDeepBlack.copy(alpha = 0.98f))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Fechar", tint = Color.White)
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text("Buscar filmes, séries ou canais...", color = TextSecondary) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = BgGraphite,
+                    unfocusedContainerColor = BgGraphite,
+                    focusedBorderColor = AccentRed,
+                    unfocusedBorderColor = BorderSubtle
+                ),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) } }
+            items(servers.filter { it.isActive }) { srv ->
+                PremiumFilterPill(srv.customName, selectedServerId == srv.id) { onSelectServer(srv.id) }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        if (results.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Nenhum resultado encontrado.", color = TextSecondary)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 130.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(results, key = { it.compositeId }) { item ->
+                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+                }
             }
         }
     }
@@ -432,16 +1434,22 @@ private fun MediaFallbackIcon(type: MediaType) {
             MediaType.LIVE_CHANNEL -> Icons.Default.LiveTv
         },
         contentDescription = null,
-        tint = Color(0xFFFF6D00),
-        modifier = Modifier.size(40.dp)
+        tint = AccentRed,
+        modifier = Modifier.size(38.dp)
     )
 }
+
+// ============================================================================
+// TELA DE DETALHES CINEMATOGRÁFICA (PRESERVA MÚLTIPLAS FONTES E HISTÓRICO)
+// ============================================================================
 
 @Composable
 fun MediaDetailsScreen(
     mediaItem: MediaItemEntity,
     compatibleSources: List<ContentSourceUiModel>,
     watchHistory: WatchHistoryEntity?,
+    isInMyList: Boolean,
+    onToggleMyList: () -> Unit,
     onPlayFromSource: (ContentSourceUiModel, Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -456,62 +1464,40 @@ fun MediaDetailsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0D0D0F))
+            .background(BgDeepBlack)
             .verticalScroll(rememberScrollState())
     ) {
-        // Banner com Capa em Destaque
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(280.dp)
-                .background(Color(0xFF1A1A22))
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().height(340.dp).background(BgGraphite)) {
             if (!mediaItem.posterUrl.isNullOrBlank()) {
                 SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(mediaItem.posterUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = ImageRequest.Builder(context).data(mediaItem.posterUrl).crossfade(true).build(),
                     contentDescription = mediaItem.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    error = {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            MediaFallbackIcon(mediaItem.type)
-                        }
-                    }
+                    error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { MediaFallbackIcon(mediaItem.type) } }
                 )
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    MediaFallbackIcon(mediaItem.type)
-                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { MediaFallbackIcon(mediaItem.type) }
             }
 
-            // Gradiente escuro para leitura confortável
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.55f),
-                                Color.Transparent,
-                                Color(0xFF0D0D0F)
-                            )
+                            colors = listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent, BgDeepBlack)
                         )
                     )
             )
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
                 }
@@ -523,62 +1509,80 @@ fun MediaDetailsScreen(
             }
         }
 
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(mediaItem.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text(mediaItem.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(4.dp))
-            Text("${mediaItem.type.label} • ${mediaItem.category}", color = Color(0xFFFFAB40), fontSize = 14.sp)
+            Text("${mediaItem.type.label}  •  ${mediaItem.category}", color = AccentRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
             Spacer(Modifier.height(18.dp))
+
+            val resumeMs = watchHistory?.positionMs ?: 0L
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs) } },
+                    enabled = selectedSource?.isAvailable == true,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).height(50.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onToggleMyList,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                        contentDescription = null,
+                        tint = Color.White
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
 
             // Identificação da Origem (Sem credenciais)
             selectedSource?.let { src ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF18181C)),
+                    colors = CardDefaults.cardColors(containerColor = BgGraphite),
+                    border = BorderStroke(1.dp, BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Origem Selecionada", color = Color(0xFFFF6D00), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("FONTE SELECIONADA", color = AccentRed, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
                         Spacer(Modifier.height(6.dp))
-                        Text("Servidor: ${src.serverName}", color = Color.White, fontSize = 15.sp)
+                        Text("Servidor: ${src.serverName}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = "Status: ${if (src.connectionStatus == ConnectionStatus.ONLINE) "Conectado" else "Instável/Offline"}",
                             color = if (src.connectionStatus == ConnectionStatus.ONLINE) Color(0xFF00E676) else Color(0xFFFF5252),
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "Disponibilidade: ${if (src.isAvailable) "Disponível" else "Indisponível"}",
-                            color = Color(0xFFB0B0B8),
+                            text = "Disponibilidade: ${if (src.isAvailable) "Disponível para reprodução" else "Indisponível"}",
+                            color = TextSecondary,
                             fontSize = 13.sp
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-
-            val resumeMs = watchHistory?.positionMs ?: 0L
-            Button(
-                onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs) } },
-                enabled = selectedSource?.isAvailable == true,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (resumeMs > 0L) "Continuar Assistindo" else "Assistir Agora",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
             if (compatibleSources.size > 1) {
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(22.dp))
                 Text(
                     text = "Outras Fontes Compatíveis (${compatibleSources.size} servidores)",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontSize = 15.sp
                 )
                 Spacer(Modifier.height(8.dp))
 
@@ -588,9 +1592,9 @@ fun MediaDetailsScreen(
                         onClick = { selectedSource = source },
                         border = BorderStroke(
                             width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) Color(0xFFFF6D00) else Color(0xFF2C2C34)
+                            color = if (isSelected) AccentRed else BorderSubtle
                         ),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF141418)),
+                        colors = CardDefaults.cardColors(containerColor = BgGraphite),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     ) {
                         Row(
@@ -599,24 +1603,28 @@ fun MediaDetailsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text(source.serverName, color = Color.White, fontWeight = FontWeight.Medium)
+                                Text(source.serverName, color = Color.White, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = if (source.isAvailable) "Disponível para reprodução" else "Indisponível",
-                                    color = Color.Gray,
+                                    text = if (source.isAvailable) "Pronto para reprodução" else "Indisponível",
+                                    color = TextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
                             if (isSelected) {
-                                Text("Prioritária", color = Color(0xFFFF6D00), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("ATIVA", color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Black)
                             }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(32.dp))
         }
     }
 }
+
+// ============================================================================
+// GERENCIAMENTO DE FONTES (VISUAL PREMIUM MANTENDO 100% DA LÓGICA)
+// ============================================================================
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -631,10 +1639,10 @@ fun ContentSourcesScreen(
     val errorMap by IptvApiService.errorMap.collectAsState()
 
     Scaffold(
-        containerColor = Color(0xFF0D0D0F),
+        containerColor = BgDeepBlack,
         topBar = {
             TopAppBar(
-                title = { Text("Fontes de Conteúdo", color = Color.White, fontWeight = FontWeight.Bold) },
+                title = { Text("Fontes de Conteúdo", color = Color.White, fontWeight = FontWeight.Black) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
@@ -647,13 +1655,13 @@ fun ContentSourcesScreen(
                         modifier = Modifier.padding(end = 12.dp).size(32.dp).clip(CircleShape)
                     )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0D0D0F))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BgDeepBlack)
             )
         },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showAddDialog = true },
-                containerColor = Color(0xFFFF6D00)
+                containerColor = AccentRed
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Adicionar Servidor", tint = Color.White)
             }
@@ -661,11 +1669,14 @@ fun ContentSourcesScreen(
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
         ) {
             items(servers, key = { it.id }) { server ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF18181C)),
+                    colors = CardDefaults.cardColors(containerColor = BgGraphite),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -681,29 +1692,30 @@ fun ContentSourcesScreen(
                                     else -> Color(0xFFFF1744)
                                 }
                                 Box(Modifier.size(10.dp).background(statusColor, CircleShape))
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Text(server.customName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             }
                             Switch(
                                 checked = server.isActive,
-                                onCheckedChange = { onToggleServer(server, it) }
+                                onCheckedChange = { onToggleServer(server, it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentRed)
                             )
                         }
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Filmes: ${server.moviesCount}  •  Séries: ${server.seriesCount}  •  Canais: ${server.channelsCount}",
-                            color = Color(0xFFB0B0B8),
+                            text = "Filmes: ${server.moviesCount}   •   Séries: ${server.seriesCount}   •   Canais: ${server.channelsCount}",
+                            color = Color(0xFFD0D0DA),
                             fontSize = 13.sp
                         )
 
                         val errMsg = errorMap[server.id]
                         if (server.connectionStatus == ConnectionStatus.ERROR && !errMsg.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(text = "Erro: $errMsg", color = Color(0xFFFF5252), fontSize = 12.sp)
                         }
 
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -712,11 +1724,14 @@ fun ContentSourcesScreen(
                             val syncText = if (server.lastSyncTimestamp > 0L) {
                                 DateUtils.getRelativeTimeSpanString(server.lastSyncTimestamp).toString()
                             } else "Nunca"
-                            Text("Última sincronização: $syncText", color = Color.Gray, fontSize = 12.sp)
-                            TextButton(onClick = { onRefreshServer(server) }) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Atualizar")
+                            Text("Última sincronização: $syncText", color = TextSecondary, fontSize = 12.sp)
+                            FilledTonalButton(
+                                onClick = { onRefreshServer(server) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = BgGraphiteLight)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Atualizar", color = Color.White, fontSize = 12.sp)
                             }
                         }
                     }
@@ -732,8 +1747,9 @@ fun ContentSourcesScreen(
         var pass by remember { mutableStateOf("") }
 
         AlertDialog(
+            containerColor = BgGraphite,
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Adicionar Servidor IPTV") },
+            title = { Text("Adicionar Servidor IPTV", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome (Ex: Servidor 03)") })
@@ -743,19 +1759,26 @@ fun ContentSourcesScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    if (name.isNotBlank() && host.isNotBlank()) {
-                        onAddServer(name, host, user, pass)
-                        showAddDialog = false
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    onClick = {
+                        if (name.isNotBlank() && host.isNotBlank()) {
+                            onAddServer(name, host, user, pass)
+                            showAddDialog = false
+                        }
                     }
-                }) { Text("Salvar e Sincronizar") }
+                ) { Text("Salvar e Sincronizar", color = Color.White) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancelar") }
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancelar", color = TextSecondary) }
             }
         )
     }
 }
+
+// ============================================================================
+// PLAYER (PRESERVA 100% DA LÓGICA EXOPLAYER, LEGENDAS, ROTAÇÃO E FALLBACK)
+// ============================================================================
 
 private data class SubtitleTrackOption(
     val label: String,
@@ -786,7 +1809,6 @@ fun WebplayPlayerScreen(
     var subtitleOptions by remember { mutableStateOf<List<SubtitleTrackOption>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
 
-    // Modo imersivo + rotação automática pelo sensor durante o vídeo
     DisposableEffect(activity, isLandscape) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -810,7 +1832,6 @@ fun WebplayPlayerScreen(
 
     val exoPlayer = remember(currentSource) {
         ExoPlayer.Builder(context).build().apply {
-            // Prioriza legendas em português quando disponíveis no vídeo
             trackSelectionParameters = trackSelectionParameters
                 .buildUpon()
                 .setPreferredTextLanguages("pt", "pt-BR", "por")
@@ -879,22 +1900,18 @@ fun WebplayPlayerScreen(
                     keepScreenOn = true
                 }
             },
-            update = { view ->
-                view.player = exoPlayer
-            },
+            update = { view -> view.player = exoPlayer },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Barra Superior do Player (Voltar, Título, Legendas e Botão de Rotação)
+        // Barra Superior Minimalista do Player
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
-                    )
+                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent))
                 )
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -902,26 +1919,32 @@ fun WebplayPlayerScreen(
                 IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Fechar", tint = Color.White)
                 }
-                Text(
-                    text = "${mediaItem.title} • ${currentSource.serverName}",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column {
+                    Text(
+                        text = mediaItem.title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = currentSource.serverName,
+                        color = AccentRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // Botão de Legendas (CC)
                 IconButton(onClick = { showSubtitlesDialog = true }) {
                     Icon(
                         imageVector = Icons.Default.Subtitles,
                         contentDescription = "Legendas",
-                        tint = if (!subtitlesDisabled && subtitleOptions.any { it.isSelected }) Color(0xFFFF6D00) else Color.White
+                        tint = if (!subtitlesDisabled && subtitleOptions.any { it.isSelected }) AccentRed else Color.White
                     )
                 }
-                // Botão para alternar Rotação (Retrato / Paisagem)
                 IconButton(onClick = {
                     activity?.requestedOrientation = if (isLandscape) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -929,23 +1952,19 @@ fun WebplayPlayerScreen(
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }
                 }) {
-                    Icon(
-                        imageVector = Icons.Default.ScreenRotation,
-                        contentDescription = "Girar tela",
-                        tint = Color.White
-                    )
+                    Icon(Icons.Default.ScreenRotation, contentDescription = "Girar tela", tint = Color.White)
                 }
             }
         }
 
-        // Diálogo de Seleção de Legendas
         if (showSubtitlesDialog) {
             AlertDialog(
+                containerColor = BgGraphite,
                 onDismissRequest = { showSubtitlesDialog = false },
-                title = { Text("Legendas") },
+                title = { Text("Legendas", color = Color.White, fontWeight = FontWeight.Bold) },
                 text = {
                     if (subtitleOptions.isEmpty()) {
-                        Text("Este vídeo não possui faixas de legenda embutidas enviadas pelo servidor.")
+                        Text("Este vídeo não possui faixas de legenda embutidas.", color = TextSecondary)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton(
@@ -961,7 +1980,7 @@ fun WebplayPlayerScreen(
                             ) {
                                 Text(
                                     text = if (subtitlesDisabled) "✓ Desativadas" else "Desativar legendas",
-                                    color = if (subtitlesDisabled) Color(0xFFFF6D00) else Color.White
+                                    color = if (subtitlesDisabled) AccentRed else Color.White
                                 )
                             }
                             subtitleOptions.forEach { option ->
@@ -972,10 +1991,7 @@ fun WebplayPlayerScreen(
                                             .buildUpon()
                                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                             .setOverrideForType(
-                                                TrackSelectionOverride(
-                                                    option.group.mediaTrackGroup,
-                                                    option.trackIndex
-                                                )
+                                                TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex)
                                             )
                                             .build()
                                         showSubtitlesDialog = false
@@ -984,7 +2000,7 @@ fun WebplayPlayerScreen(
                                 ) {
                                     Text(
                                         text = if (!subtitlesDisabled && option.isSelected) "✓ ${option.label}" else option.label,
-                                        color = if (!subtitlesDisabled && option.isSelected) Color(0xFFFF6D00) else Color.White
+                                        color = if (!subtitlesDisabled && option.isSelected) AccentRed else Color.White
                                     )
                                 }
                             }
@@ -992,39 +2008,40 @@ fun WebplayPlayerScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showSubtitlesDialog = false }) { Text("Fechar") }
+                    TextButton(onClick = { showSubtitlesDialog = false }) { Text("Fechar", color = TextSecondary) }
                 }
             )
         }
 
-        // Fallback manual para outra fonte compatível em caso de falha
         if (playbackError) {
             val alternatives = compatibleSources.filter { it.serverId != currentSource.serverId && it.isAvailable }
             AlertDialog(
+                containerColor = BgGraphite,
                 onDismissRequest = { playbackError = false },
-                title = { Text("Falha na fonte: ${currentSource.serverName}") },
+                title = { Text("Falha na fonte: ${currentSource.serverName}", color = Color.White) },
                 text = {
                     if (alternatives.isEmpty()) {
-                        Text("Não há outras fontes compatíveis disponíveis para este conteúdo.")
+                        Text("Não há outras fontes compatíveis disponíveis para este conteúdo.", color = TextSecondary)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Deseja tentar reproduzir este mesmo título por outra fonte?")
+                            Text("Deseja tentar reproduzir este mesmo título por outra fonte?", color = Color.White)
                             alternatives.forEach { alt ->
                                 Button(
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
                                     onClick = {
                                         playbackError = false
                                         currentSource = alt
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Tentar via ${alt.serverName}")
+                                    Text("Tentar via ${alt.serverName}", color = Color.White)
                                 }
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = onClose) { Text("Sair do Player") }
+                    TextButton(onClick = onClose) { Text("Sair do Player", color = TextSecondary) }
                 }
             )
         }
