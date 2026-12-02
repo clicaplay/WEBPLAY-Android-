@@ -431,43 +431,43 @@ private fun MobileBottomNavBar(
 
         // Aba "Mais" para acessar Minha Lista, Histórico, Servidores e Configurações
         val isMoreSelected = currentSection in listOf(NavSection.MY_LIST, NavSection.HISTORY, NavSection.SERVERS, NavSection.SETTINGS)
-        Box {
-            NavigationBarItem(
-                selected = isMoreSelected,
-                onClick = { showMoreMenu = true },
-                icon = {
+        NavigationBarItem(
+            selected = isMoreSelected,
+            onClick = { showMoreMenu = true },
+            icon = {
+                Box {
                     Icon(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Mais",
                         tint = if (isMoreSelected) AccentRed else TextSecondary
                     )
-                },
-                label = {
-                    Text(
-                        text = "Mais",
-                        color = if (isMoreSelected) Color.White else TextSecondary,
-                        fontSize = 11.sp
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFF1C1C24))
-            )
-            DropdownMenu(
-                expanded = showMoreMenu,
-                onDismissRequest = { showMoreMenu = false },
-                modifier = Modifier.background(BgGraphite)
-            ) {
-                listOf(NavSection.MY_LIST, NavSection.HISTORY, NavSection.SERVERS, NavSection.SETTINGS).forEach { sec ->
-                    DropdownMenuItem(
-                        text = { Text(sec.label, color = Color.White) },
-                        leadingIcon = { Icon(sec.icon, contentDescription = null, tint = AccentRed) },
-                        onClick = {
-                            showMoreMenu = false
-                            onSelectSection(sec)
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        modifier = Modifier.background(BgGraphite)
+                    ) {
+                        listOf(NavSection.MY_LIST, NavSection.HISTORY, NavSection.SERVERS, NavSection.SETTINGS).forEach { sec ->
+                            DropdownMenuItem(
+                                text = { Text(sec.label, color = Color.White) },
+                                leadingIcon = { Icon(sec.icon, contentDescription = null, tint = AccentRed) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onSelectSection(sec)
+                                }
+                            )
                         }
-                    )
+                    }
                 }
-            }
-        }
+            },
+            label = {
+                Text(
+                    text = "Mais",
+                    color = if (isMoreSelected) Color.White else TextSecondary,
+                    fontSize = 11.sp
+                )
+            },
+            colors = NavigationBarItemDefaults.colors(indicatorColor = Color(0xFF1C1C24))
+        )
     }
 }
 
