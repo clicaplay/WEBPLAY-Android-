@@ -64,10 +64,15 @@ class IptvApiService {
                 throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
             }
 
+            // 2. Busca os mapas de categorias reais (category_id -> category_name)
+            val liveCategories = fetchCategoryMap("$baseUrl&action=get_live_categories")
+            val vodCategories = fetchCategoryMap("$baseUrl&action=get_vod_categories")
+            val seriesCategories = fetchCategoryMap("$baseUrl&action=get_series_categories")
+
             val items = mutableListOf<MediaItemEntity>()
             val maxPerCategory = 2500
 
-            // 2. Lê cada categoria em streaming (baixo consumo de RAM)
+            // 3. Lê cada categoria em streaming (baixo consumo de RAM)
             val channelsCount = streamCategory(
                 urlStr = "$baseUrl&action=get_live_streams",
                 serverId = server.id,
@@ -75,6 +80,7 @@ class IptvApiService {
                 encUser = encUser,
                 encPass = encPass,
                 type = MediaType.LIVE_CHANNEL,
+                categoryMap = liveCategories,
                 maxItems = maxPerCategory,
                 outList = items
             )
@@ -86,6 +92,7 @@ class IptvApiService {
                 encUser = encUser,
                 encPass = encPass,
                 type = MediaType.MOVIE,
+                categoryMap = vodCategories,
                 maxItems = maxPerCategory,
                 outList = items
             )
@@ -97,6 +104,7 @@ class IptvApiService {
                 encUser = encUser,
                 encPass = encPass,
                 type = MediaType.SERIES,
+                categoryMap = seriesCategories,
                 maxItems = maxPerCategory,
                 outList = items
             )
@@ -113,6 +121,50 @@ class IptvApiService {
         }
     }
 
+    private fun fetchCategoryMap(urlStr: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openWithFallbackUserAgents(urlStr)
+            if (conn.responseCode !in 200..299) return map
+            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var id = ""
+                    var name = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        if (reader.peek() == JsonToken.NULL) {
+                            reader.nextNull()
+                            continue
+                        }
+                        when (key) {
+                            "category_id" -> id = readAsString(reader)
+                            "category_name" -> name = readAsString(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        map[id] = name.trim()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Se falhar, usa nome padrão
+        } finally {
+            conn?.disconnect()
+        }
+        return map
+    }
+
     private fun streamCategory(
         urlStr: String,
         serverId: Long,
@@ -120,6 +172,7 @@ class IptvApiService {
         encUser: String,
         encPass: String,
         type: MediaType,
+        categoryMap: Map<String, String>,
         maxItems: Int,
         outList: MutableList<MediaItemEntity>
     ): Int {
@@ -149,7 +202,8 @@ class IptvApiService {
                     var name = ""
                     var ext = "mp4"
                     var tmdb: String? = null
-                    var category = defaultCat
+                    var categoryId = ""
+                    var categoryName = ""
                     var icon: String? = null
 
                     reader.beginObject()
@@ -165,8 +219,14 @@ class IptvApiService {
                             "name" -> name = readAsString(reader)
                             "container_extension" -> ext = readAsString(reader).ifBlank { "mp4" }
                             "tmdb" -> tmdb = readAsString(reader).takeIf { it.isNotBlank() && it != "null" && it != "0" }
-                            "category_name" -> category = readAsString(reader).ifBlank { defaultCat }
-                            "stream_icon", "cover" -> icon = readAsString(reader).takeIf { it.isNotBlank() }
+                            "category_id" -> categoryId = readAsString(reader)
+                            "category_name" -> categoryName = readAsString(reader)
+                            "stream_icon", "cover" -> {
+                                val raw = readAsString(reader).trim()
+                                if (raw.isNotBlank() && raw != "null") {
+                                    icon = raw
+                                }
+                            }
                             else -> reader.skipValue()
                         }
                     }
@@ -174,6 +234,10 @@ class IptvApiService {
 
                     val finalId = if (type == MediaType.SERIES) seriesId.ifBlank { streamId } else streamId
                     if (finalId.isBlank()) continue
+
+                    val resolvedCategory = categoryName.ifBlank {
+                        categoryMap[categoryId] ?: defaultCat
+                    }
 
                     val finalName = name.ifBlank { "${type.label} $finalId" }
                     val streamUrl = when (type) {
@@ -196,8 +260,8 @@ class IptvApiService {
                             normalizedTitle = normalize(finalName),
                             tmdbId = if (type == MediaType.LIVE_CHANNEL) null else tmdb,
                             type = type,
-                            category = category,
-                            posterUrl = icon,
+                            category = resolvedCategory,
+                            posterUrl = sanitizeImageUrl(icon, cleanHost),
                             streamUrl = streamUrl,
                             isAvailable = true
                         )
@@ -211,6 +275,17 @@ class IptvApiService {
             conn?.disconnect()
         }
         return count
+    }
+
+    private fun sanitizeImageUrl(rawUrl: String?, cleanHost: String): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        val trimmed = rawUrl.trim().replace(" ", "%20")
+        return when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+            trimmed.startsWith("//") -> "http:$trimmed"
+            trimmed.startsWith("/") -> "$cleanHost$trimmed"
+            else -> trimmed
+        }
     }
 
     private fun readAsString(reader: JsonReader): String {
