@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +54,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
@@ -63,6 +65,8 @@ import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.VodInfoUiState
+import com.clica.webplay.ui.viewmodel.CategoryPageUiState
+import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 
@@ -95,6 +99,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     var currentSection by remember { mutableStateOf(NavSection.HOME) }
     var showSearchOverlay by remember { mutableStateOf(false) }
+    var activeCategoryName by remember { mutableStateOf<String?>(null) }
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
     var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
@@ -140,6 +145,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     // Sincroniza filtro de tipo do ViewModel conforme a aba selecionada
     LaunchedEffect(currentSection) {
+        activeCategoryName = null
         when (currentSection) {
             NavSection.LIVE_TV -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
             NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
@@ -209,15 +215,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             SettingsScreen(
                                 servers = state.servers,
                                 syncProgressMap = syncProgressMap,
-                                totalItemsCount = state.catalogItems.size,
+                                totalItemsCount = state.totalCatalogCount,
                                 onRefreshServer = viewModel::refreshServer,
                                 onRefreshAll = viewModel::refreshAllActiveServers,
                                 onOpenServers = { currentSection = NavSection.SERVERS }
                             )
                         }
                         NavSection.MY_LIST -> {
-                            val savedItems = remember(state.catalogItems, myListIds) {
-                                state.catalogItems.filter { it.compositeId in myListIds }
+                            var savedItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+                            LaunchedEffect(myListIds) {
+                                savedItems = viewModel.loadItemsByIds(myListIds.toList())
                             }
                             SimpleCollectionScreen(
                                 title = "Minha Lista",
@@ -228,9 +235,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             )
                         }
                         NavSection.HISTORY -> {
-                            val historyItems = remember(state.catalogItems, recentHistoryIds) {
-                                val map = state.catalogItems.associateBy { it.compositeId }
-                                recentHistoryIds.mapNotNull { map[it] }
+                            var historyItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+                            LaunchedEffect(recentHistoryIds) {
+                                val fetched = viewModel.loadItemsByIds(recentHistoryIds).associateBy { it.compositeId }
+                                historyItems = recentHistoryIds.mapNotNull { fetched[it] }
                             }
                             SimpleCollectionScreen(
                                 title = "Continuar Assistindo & Histórico",
@@ -244,32 +252,61 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             LiveTvEpgScreen(
                                 servers = state.servers,
                                 selectedServerId = state.selectedServerId,
-                                channels = state.catalogItems.filter { it.type == MediaType.LIVE_CHANNEL },
+                                categories = state.categories,
                                 onSelectServer = viewModel::selectServerFilter,
+                                onLoadPage = { srvId, cat, offset -> viewModel.loadLiveChannelsPage(srvId, cat, offset) },
                                 onOpenChannel = { handleItemClick(it) },
                                 onOpenSearch = { showSearchOverlay = true }
                             )
                         }
                         else -> {
-                            val historyItems = remember(state.catalogItems, recentHistoryIds) {
-                                val map = state.catalogItems.associateBy { it.compositeId }
-                                recentHistoryIds.mapNotNull { map[it] }
+                            if (activeCategoryName != null) {
+                                val catPageState by viewModel.categoryPageState.collectAsState()
+                                CategoryFullScreen(
+                                    pageState = catPageState,
+                                    servers = state.servers,
+                                    onSearchChange = viewModel::updateCategorySearch,
+                                    onSortChange = viewModel::updateCategorySort,
+                                    onSelectServer = viewModel::updateCategoryServerFilter,
+                                    onLoadMore = { viewModel.loadNextCategoryPage(reset = false) },
+                                    onOpenItem = { handleItemClick(it) },
+                                    onBack = { activeCategoryName = null }
+                                )
+                            } else {
+                                var historyItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+                                LaunchedEffect(recentHistoryIds) {
+                                    val fetched = viewModel.loadItemsByIds(recentHistoryIds.take(15)).associateBy { it.compositeId }
+                                    historyItems = recentHistoryIds.take(15).mapNotNull { fetched[it] }
+                                }
+                                val previews by viewModel.categoryPreviews.collectAsState()
+                                StreamingHomeScreen(
+                                    section = currentSection,
+                                    servers = state.servers,
+                                    selectedServerId = state.selectedServerId,
+                                    selectedMediaType = state.selectedMediaType,
+                                    categories = state.categories,
+                                    categoryPreviews = previews,
+                                    recentItems = state.recentItems,
+                                    popularMovies = state.popularMovies,
+                                    featuredSeries = state.featuredSeries,
+                                    historyItems = historyItems,
+                                    myListIds = myListIds,
+                                    onSelectServer = viewModel::selectServerFilter,
+                                    onRequestCategoryPreview = { cat ->
+                                        viewModel.loadCategoryPreviewIfNeeded(cat, state.selectedServerId, state.selectedMediaType)
+                                    },
+                                    onOpenCategoryAll = { catName ->
+                                        activeCategoryName = catName
+                                        viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                                    },
+                                    onToggleMyList = { toggleMyList(it) },
+                                    onOpenItemDetails = { handleItemClick(it) },
+                                    onOpenInfo = { selectedItem = it },
+                                    onOpenSearch = { showSearchOverlay = true },
+                                    onOpenServers = { currentSection = NavSection.SERVERS },
+                                    onQuickPlay = { item -> handleItemClick(item) }
+                                )
                             }
-                            StreamingHomeScreen(
-                                section = currentSection,
-                                servers = state.servers,
-                                selectedServerId = state.selectedServerId,
-                                catalogItems = state.catalogItems,
-                                historyItems = historyItems,
-                                myListIds = myListIds,
-                                onSelectServer = viewModel::selectServerFilter,
-                                onToggleMyList = { toggleMyList(it) },
-                                onOpenItemDetails = { handleItemClick(it) },
-                                onOpenInfo = { selectedItem = it },
-                                onOpenSearch = { showSearchOverlay = true },
-                                onOpenServers = { currentSection = NavSection.SERVERS },
-                                onQuickPlay = { item -> handleItemClick(item) }
-                            )
                         }
                     }
 
@@ -516,10 +553,17 @@ private fun StreamingHomeScreen(
     section: NavSection,
     servers: List<ServerEntity>,
     selectedServerId: Long?,
-    catalogItems: List<MediaItemEntity>,
+    selectedMediaType: MediaType?,
+    categories: List<CategoryCountItem>,
+    categoryPreviews: Map<String, List<MediaItemEntity>>,
+    recentItems: List<MediaItemEntity>,
+    popularMovies: List<MediaItemEntity>,
+    featuredSeries: List<MediaItemEntity>,
     historyItems: List<MediaItemEntity>,
     myListIds: Set<String>,
     onSelectServer: (Long?) -> Unit,
+    onRequestCategoryPreview: (String) -> Unit,
+    onOpenCategoryAll: (String) -> Unit,
     onToggleMyList: (String) -> Unit,
     onOpenItemDetails: (MediaItemEntity) -> Unit,
     onOpenInfo: (MediaItemEntity) -> Unit,
@@ -527,38 +571,17 @@ private fun StreamingHomeScreen(
     onOpenServers: () -> Unit,
     onQuickPlay: (MediaItemEntity) -> Unit
 ) {
-    val featuredItem = remember(catalogItems) {
-        catalogItems.firstOrNull { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL }
-            ?: catalogItems.firstOrNull()
-    }
-
-    val categories = remember(catalogItems) {
-        catalogItems.map { it.category }.distinct().sorted()
-    }
-    var selectedCategory by remember(selectedServerId, section) { mutableStateOf<String?>(null) }
-
-    val filteredItems = remember(catalogItems, selectedCategory) {
-        if (selectedCategory == null) catalogItems else catalogItems.filter { it.category == selectedCategory }
-    }
-    val groupedByCategory = remember(filteredItems) {
-        filteredItems.groupBy { it.category }
-    }
-
-    val popularMovies = remember(catalogItems) {
-        catalogItems.filter { it.type == MediaType.MOVIE }.take(10)
-    }
-    val featuredSeries = remember(catalogItems) {
-        catalogItems.filter { it.type == MediaType.SERIES }.take(15)
-    }
-    val recentlyAdded = remember(catalogItems) {
-        catalogItems.reversed().take(15)
+    val featuredItem = remember(recentItems, popularMovies) {
+        recentItems.firstOrNull { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL }
+            ?: popularMovies.firstOrNull()
+            ?: recentItems.firstOrNull()
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(BgDeepBlack),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // 1. HERO BANNER CINEMATOGRÁFICO (Com Top Bar Flutuante sobre o Banner)
+        // 1. HERO BANNER CINEMATOGRÁFICO
         item(key = "hero_banner") {
             Box(modifier = Modifier.fillMaxWidth().height(430.dp)) {
                 if (featuredItem != null) {
@@ -586,7 +609,7 @@ private fun StreamingHomeScreen(
                     }
                 }
 
-                // Barra Superior Flutuante (Logo + Seletor de Servidor + Busca)
+                // Barra Superior Flutuante
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -627,7 +650,7 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 2. FILTRO ELEGANTE DE SERVIDORES & CATEGORIAS
+        // 2. FILTRO DE SERVIDORES & ACESSO RÁPIDO ÀS CATEGORIAS
         item(key = "server_filter_bar") {
             Column(modifier = Modifier.padding(top = 8.dp)) {
                 LazyRow(
@@ -651,24 +674,17 @@ private fun StreamingHomeScreen(
                     }
                 }
 
-                if (categories.size > 1) {
+                if (categories.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        item {
+                        items(categories, key = { "pill_${it.category}" }) { catItem ->
                             PremiumFilterPill(
-                                text = "Todas Categorias",
-                                selected = selectedCategory == null,
-                                onClick = { selectedCategory = null }
-                            )
-                        }
-                        items(categories) { cat ->
-                            PremiumFilterPill(
-                                text = cat,
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat }
+                                text = "${catItem.category} (${catItem.itemCount})",
+                                selected = false,
+                                onClick = { onOpenCategoryAll(catItem.category) }
                             )
                         }
                     }
@@ -676,8 +692,8 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 3. CONTINUAR ASSISTINDO (Se houver histórico)
-        if (historyItems.isNotEmpty() && selectedCategory == null) {
+        // 3. CONTINUAR ASSISTINDO
+        if (historyItems.isNotEmpty()) {
             item(key = "continue_watching") {
                 SectionCarousel(
                     title = "Continuar Assistindo",
@@ -688,8 +704,8 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 4. TOP 10 POPULARES (Estilo Cinevo / Netflix com números grandes vermelhos)
-        if (section == NavSection.HOME && popularMovies.size >= 3 && selectedCategory == null) {
+        // 4. TOP 10 POPULARES
+        if (section == NavSection.HOME && popularMovies.size >= 3) {
             item(key = "top_10_section") {
                 TopTenCarousel(
                     title = "TOP 10 EM ALTA HOJE",
@@ -700,18 +716,18 @@ private fun StreamingHomeScreen(
         }
 
         // 5. ADICIONADOS RECENTEMENTE
-        if (section == NavSection.HOME && recentlyAdded.isNotEmpty() && selectedCategory == null) {
+        if (section == NavSection.HOME && recentItems.isNotEmpty()) {
             item(key = "recently_added") {
                 SectionCarousel(
                     title = "Adicionados Recentemente",
-                    items = recentlyAdded,
+                    items = recentItems,
                     onOpenItem = onOpenItemDetails
                 )
             }
         }
 
         // 6. SÉRIES EM DESTAQUE
-        if (section == NavSection.HOME && featuredSeries.isNotEmpty() && selectedCategory == null) {
+        if (section == NavSection.HOME && featuredSeries.isNotEmpty()) {
             item(key = "featured_series") {
                 SectionCarousel(
                     title = "Séries em Destaque",
@@ -721,15 +737,208 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 7. CARROSSÉIS HORIZONTAIS POR CATEGORIA REAL DO SERVIDOR
-        groupedByCategory.forEach { (categoryName, itemsInCat) ->
-            item(key = "cat_row_$categoryName") {
-                SectionCarousel(
-                    title = categoryName,
-                    subtitle = "${itemsInCat.size} títulos",
-                    items = itemsInCat.take(30),
-                    onOpenItem = onOpenItemDetails
+        // 7. CARROSSÉIS SOB DEMANDA POR CATEGORIA COM CONTADOR REAL E BOTÃO "VER TODOS ->"
+        items(categories, key = { "cat_row_${it.category}" }) { catItem ->
+            val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}"
+            val previewList = categoryPreviews[previewKey]
+
+            LaunchedEffect(previewKey) {
+                onRequestCategoryPreview(catItem.category)
+            }
+
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = catItem.category,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${catItem.itemCount} títulos",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    TextButton(onClick = { onOpenCategoryAll(catItem.category) }) {
+                        Text(
+                            text = "VER TODOS →",
+                            color = AccentRed,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (previewList == null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = AccentRed, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    }
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(previewList, key = { "prev_${it.compositeId}" }) { item ->
+                            PremiumPosterCard(item = item, onClick = { onOpenItemDetails(item) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryFullScreen(
+    pageState: CategoryPageUiState,
+    servers: List<ServerEntity>,
+    onSearchChange: (String) -> Unit,
+    onSortChange: (CategorySortOrder) -> Unit,
+    onSelectServer: (Long?) -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenItem: (MediaItemEntity) -> Unit,
+    onBack: () -> Unit
+) {
+    val gridState = rememberLazyGridState()
+
+    // Carregamento progressivo automático ao chegar próximo ao final da grade
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = gridState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= total - 8
+        }
+    }
+    LaunchedEffect(shouldLoadMore, pageState.items.size, pageState.hasMore) {
+        if (shouldLoadMore && pageState.hasMore && !pageState.isLoading) {
+            onLoadMore()
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
+        // Cabeçalho da Categoria
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pageState.categoryName,
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = "${pageState.totalCount} títulos disponíveis",
+                    color = AccentRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Busca dentro da categoria
+        OutlinedTextField(
+            value = pageState.searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Buscar nesta categoria...", color = TextSecondary, fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+            trailingIcon = {
+                if (pageState.searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "Limpar", tint = TextSecondary)
+                    }
+                }
+            },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedContainerColor = BgGraphite,
+                unfocusedContainerColor = BgGraphite,
+                focusedBorderColor = AccentRed,
+                unfocusedBorderColor = BorderSubtle
+            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        // Ordenação (A-Z, Z-A, Recentes) + Filtro por Servidor
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(CategorySortOrder.entries) { order ->
+                PremiumFilterPill(
+                    text = "Ordem: ${order.label}",
+                    selected = pageState.sortOrder == order,
+                    onClick = { onSortChange(order) }
+                )
+            }
+            item {
+                PremiumFilterPill(
+                    text = "Todos Servidores",
+                    selected = pageState.serverId == null,
+                    onClick = { onSelectServer(null) }
+                )
+            }
+            items(servers.filter { it.isActive }) { srv ->
+                PremiumFilterPill(
+                    text = srv.customName,
+                    selected = pageState.serverId == srv.id,
+                    statusOnline = srv.connectionStatus == ConnectionStatus.ONLINE,
+                    onClick = { onSelectServer(srv.id) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (pageState.items.isEmpty() && !pageState.isLoading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Nenhum título encontrado nesta categoria.", color = TextSecondary)
+            }
+        } else {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = 128.dp),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(pageState.items, key = { it.compositeId }) { item ->
+                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+                }
+            }
+
+            if (pageState.isLoading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(color = AccentRed, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Carregando mais títulos...", color = TextSecondary, fontSize = 12.sp)
+                }
             }
         }
     }
@@ -1048,6 +1257,7 @@ private fun PremiumPosterCard(
                 SubcomposeAsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.posterUrl)
+                        .size(260, 380)
                         .crossfade(true)
                         .build(),
                     contentDescription = item.title,
@@ -1173,21 +1383,27 @@ private fun WideContinueWatchingCard(
 private fun LiveTvEpgScreen(
     servers: List<ServerEntity>,
     selectedServerId: Long?,
-    channels: List<MediaItemEntity>,
+    categories: List<CategoryCountItem>,
     onSelectServer: (Long?) -> Unit,
+    onLoadPage: suspend (Long?, String?, Int) -> List<MediaItemEntity>,
     onOpenChannel: (MediaItemEntity) -> Unit,
     onOpenSearch: () -> Unit
 ) {
     val context = LocalContext.current
-    val categories = remember(channels) { channels.map { it.category }.distinct().sorted() }
     var selectedCategory by remember(selectedServerId) { mutableStateOf<String?>(null) }
+    var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(true) }
 
-    val visibleChannels = remember(channels, selectedCategory) {
-        if (selectedCategory == null) channels else channels.filter { it.category == selectedCategory }
+    LaunchedEffect(selectedServerId, selectedCategory) {
+        isLoading = true
+        val firstPage = onLoadPage(selectedServerId, selectedCategory, 0)
+        channels = firstPage
+        hasMore = firstPage.size >= 40
+        isLoading = false
     }
 
     Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
-        // Cabeçalho TV ao Vivo
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1209,14 +1425,11 @@ private fun LiveTvEpgScreen(
             }
         }
 
-        // Filtro por Servidor
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item {
-                PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) }
-            }
+            item { PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) } }
             items(servers.filter { it.isActive }) { srv ->
                 PremiumFilterPill(
                     text = srv.customName,
@@ -1226,25 +1439,24 @@ private fun LiveTvEpgScreen(
             }
         }
 
-        // Abas de Categorias de Canais
         if (categories.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item {
-                    PremiumFilterPill("Todos Canais", selectedCategory == null) { selectedCategory = null }
-                }
-                items(categories) { cat ->
-                    PremiumFilterPill(cat, selectedCategory == cat) { selectedCategory = cat }
+                item { PremiumFilterPill("Todos Canais", selectedCategory == null) { selectedCategory = null } }
+                items(categories, key = { "live_cat_${it.category}" }) { cat ->
+                    PremiumFilterPill("${cat.category} (${cat.itemCount})", selectedCategory == cat.category) {
+                        selectedCategory = cat.category
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
-        if (visibleChannels.isEmpty()) {
+        if (channels.isEmpty() && !isLoading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Nenhum canal disponível nesta categoria.", color = TextSecondary)
             }
@@ -1253,7 +1465,18 @@ private fun LiveTvEpgScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(visibleChannels, key = { it.compositeId }) { channel ->
+                itemsIndexed(channels, key = { _, ch -> ch.compositeId }) { index, channel ->
+                    if (index >= channels.size - 6 && hasMore && !isLoading) {
+                        LaunchedEffect(channels.size) {
+                            isLoading = true
+                            val next = onLoadPage(selectedServerId, selectedCategory, channels.size)
+                            val ids = channels.map { it.compositeId }.toHashSet()
+                            channels = channels + next.filter { it.compositeId !in ids }
+                            hasMore = next.size >= 40
+                            isLoading = false
+                        }
+                    }
+
                     Surface(
                         onClick = { onOpenChannel(channel) },
                         shape = RoundedCornerShape(10.dp),
@@ -1274,7 +1497,11 @@ private fun LiveTvEpgScreen(
                             ) {
                                 if (!channel.posterUrl.isNullOrBlank()) {
                                     SubcomposeAsyncImage(
-                                        model = ImageRequest.Builder(context).data(channel.posterUrl).crossfade(true).build(),
+                                        model = ImageRequest.Builder(context)
+                                            .data(channel.posterUrl)
+                                            .size(120, 120)
+                                            .crossfade(true)
+                                            .build(),
                                         contentDescription = channel.title,
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize().padding(4.dp),
@@ -1295,12 +1522,7 @@ private fun LiveTvEpgScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = channel.category,
-                                    color = TextSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1
-                                )
+                                Text(text = channel.category, color = TextSecondary, fontSize = 12.sp, maxLines = 1)
                             }
                             Box(
                                 modifier = Modifier
@@ -2296,7 +2518,12 @@ fun WebplayPlayerScreen(
     }
 
     val exoPlayer = remember(currentSource, retryToken) {
-        ExoPlayer.Builder(context).build().apply {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15000, 30000, 2500, 5000)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build().apply {
             trackSelectionParameters = trackSelectionParameters
                 .buildUpon()
                 .setPreferredTextLanguages("pt", "pt-BR", "por")
@@ -2348,6 +2575,8 @@ fun WebplayPlayerScreen(
         onDispose {
             onSaveProgress(currentSource.serverId, exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             exoPlayer.release()
         }
     }
