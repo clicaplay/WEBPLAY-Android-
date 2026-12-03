@@ -14,11 +14,33 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
+enum class CategorySortOrder(val label: String) {
+    ALPHA_ASC("A–Z"),
+    ALPHA_DESC("Z–A"),
+    RECENT("Recentes")
+}
+
 data class WebplayUiState(
     val servers: List<ServerEntity> = emptyList(),
     val selectedServerId: Long? = null,
     val selectedMediaType: MediaType? = null,
-    val catalogItems: List<MediaItemEntity> = emptyList()
+    val totalCatalogCount: Int = 0,
+    val categories: List<CategoryCountItem> = emptyList(),
+    val recentItems: List<MediaItemEntity> = emptyList(),
+    val popularMovies: List<MediaItemEntity> = emptyList(),
+    val featuredSeries: List<MediaItemEntity> = emptyList()
+)
+
+data class CategoryPageUiState(
+    val categoryName: String = "",
+    val mediaType: MediaType? = null,
+    val serverId: Long? = null,
+    val searchQuery: String = "",
+    val sortOrder: CategorySortOrder = CategorySortOrder.ALPHA_ASC,
+    val totalCount: Int = 0,
+    val items: List<MediaItemEntity> = emptyList(),
+    val isLoading: Boolean = false,
+    val hasMore: Boolean = true
 )
 
 data class SearchUiState(
@@ -51,7 +73,16 @@ class WebplayMainViewModel(
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
-    // Estado dedicado e independente para a Busca Global (não é contaminado pelo filtro da aba atual)
+    // Cache leve de previews (apenas 15 itens por categoria visível)
+    private val _categoryPreviews = MutableStateFlow<Map<String, List<MediaItemEntity>>>(emptyMap())
+    val categoryPreviews: StateFlow<Map<String, List<MediaItemEntity>>> = _categoryPreviews.asStateFlow()
+
+    // Estado da tela completa da categoria (VER TODOS) com paginação de 40 itens
+    private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
+    val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
+    private val pageSize = 40
+
+    // Estado dedicado para Busca Global
     private val _searchQuery = MutableStateFlow("")
     private val _searchServerId = MutableStateFlow<Long?>(null)
     private val _searchMediaType = MutableStateFlow<MediaType?>(null)
@@ -70,27 +101,35 @@ class WebplayMainViewModel(
         }
     }
 
+    // Home leve: carrega apenas contagens de categorias e pequenos destaques (nunca 20.000 objetos na RAM)
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
         _selectedServerId,
         _selectedMediaType
     ) { servers, serverId, mediaType ->
-        CatalogFilterParams(servers, serverId, mediaType)
-    }.flatMapLatest { params ->
-        repository.mediaDao.getUnifiedCatalog(
-            selectedServerId = params.serverId,
-            type = params.mediaType
-        ).map { items ->
+        Triple(servers, serverId, mediaType)
+    }.flatMapLatest { (servers, serverId, mediaType) ->
+        combine(
+            repository.mediaDao.observeTotalCount(serverId, mediaType),
+            repository.mediaDao.observeCategoryCounts(serverId, mediaType),
+            repository.mediaDao.observeRecentItems(serverId, mediaType, 15),
+            repository.mediaDao.observeRecentItems(serverId, MediaType.MOVIE, 10),
+            repository.mediaDao.observeRecentItems(serverId, MediaType.SERIES, 15)
+        ) { totalCount, categories, recent, movies, series ->
             WebplayUiState(
-                servers = params.servers,
-                selectedServerId = params.serverId,
-                selectedMediaType = params.mediaType,
-                catalogItems = items
+                servers = servers,
+                selectedServerId = serverId,
+                selectedMediaType = mediaType,
+                totalCatalogCount = totalCount,
+                categories = categories,
+                recentItems = recent,
+                popularMovies = movies,
+                featuredSeries = series
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WebplayUiState())
 
-    // Busca Global com debounce de 250ms, normalização sem acentos e suporte a múltiplas palavras
+    // Busca Global com debounce de 250ms em 100% do banco SQLite
     val searchUiState: StateFlow<SearchUiState> = combine(
         _searchQuery.debounce(250L),
         _searchServerId,
@@ -133,10 +172,111 @@ class WebplayMainViewModel(
 
     fun selectServerFilter(serverId: Long?) {
         _selectedServerId.value = serverId
+        _categoryPreviews.value = emptyMap()
     }
 
     fun selectMediaTypeFilter(type: MediaType?) {
         _selectedMediaType.value = type
+        _categoryPreviews.value = emptyMap()
+    }
+
+    // Carrega apenas 15 itens sob demanda quando o carrossel da categoria aparece na tela
+    fun loadCategoryPreviewIfNeeded(category: String, serverId: Long?, type: MediaType?) {
+        val key = "${category}_${serverId}_${type?.name}"
+        if (_categoryPreviews.value.containsKey(key)) return
+        viewModelScope.launch {
+            val items = repository.mediaDao.getCategoryPreview(category, serverId, type, 15)
+            // Mantém no máximo 25 categorias em cache de preview para economizar RAM
+            val current = _categoryPreviews.value
+            val trimmed = if (current.size > 25) current.entries.drop(10).associate { it.key to it.value } else current
+            _categoryPreviews.value = trimmed + (key to items)
+        }
+    }
+
+    // =========================================================================
+    // TELA COMPLETA DA CATEGORIA (VER TODOS) COM PAGINAÇÃO SQLITE DE 40 ITENS
+    // =========================================================================
+    fun openCategoryFullScreen(categoryName: String, serverId: Long?, mediaType: MediaType?) {
+        _categoryPageState.value = CategoryPageUiState(
+            categoryName = categoryName,
+            mediaType = mediaType,
+            serverId = serverId,
+            searchQuery = "",
+            sortOrder = CategorySortOrder.ALPHA_ASC,
+            items = emptyList(),
+            isLoading = false,
+            hasMore = true
+        )
+        loadNextCategoryPage(reset = true)
+    }
+
+    fun updateCategorySearch(query: String) {
+        _categoryPageState.value = _categoryPageState.value.copy(searchQuery = query)
+        loadNextCategoryPage(reset = true)
+    }
+
+    fun updateCategorySort(order: CategorySortOrder) {
+        _categoryPageState.value = _categoryPageState.value.copy(sortOrder = order)
+        loadNextCategoryPage(reset = true)
+    }
+
+    fun updateCategoryServerFilter(serverId: Long?) {
+        _categoryPageState.value = _categoryPageState.value.copy(serverId = serverId)
+        loadNextCategoryPage(reset = true)
+    }
+
+    fun loadNextCategoryPage(reset: Boolean = false) {
+        val st = _categoryPageState.value
+        if (st.isLoading) return
+        if (!reset && !st.hasMore) return
+
+        val offset = if (reset) 0 else st.items.size
+        _categoryPageState.value = st.copy(
+            isLoading = true,
+            items = if (reset) emptyList() else st.items
+        )
+
+        viewModelScope.launch {
+            val normalized = IptvApiService.normalize(st.searchQuery)
+            val pattern = if (normalized.isBlank()) "" else "%${normalized.replace(" ", "%")}%"
+            val total = if (reset) {
+                repository.mediaDao.countCategoryItems(st.categoryName, st.serverId, st.mediaType, pattern)
+            } else {
+                st.totalCount
+            }
+
+            val page = when (st.sortOrder) {
+                CategorySortOrder.ALPHA_ASC -> repository.mediaDao.getCategoryPageAsc(
+                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                )
+                CategorySortOrder.ALPHA_DESC -> repository.mediaDao.getCategoryPageDesc(
+                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                )
+                CategorySortOrder.RECENT -> repository.mediaDao.getCategoryPageRecent(
+                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                )
+            }
+
+            val existing = if (reset) emptyList() else _categoryPageState.value.items
+            val existingIds = existing.map { it.compositeId }.toHashSet()
+            val merged = existing + page.filter { it.compositeId !in existingIds }
+
+            _categoryPageState.value = _categoryPageState.value.copy(
+                totalCount = total,
+                items = merged,
+                isLoading = false,
+                hasMore = page.size >= pageSize && merged.size < total
+            )
+        }
+    }
+
+    suspend fun loadLiveChannelsPage(serverId: Long?, category: String?, offset: Int, limit: Int = 40): List<MediaItemEntity> {
+        return repository.mediaDao.getLiveChannelsPage(serverId, category, limit, offset)
+    }
+
+    suspend fun loadItemsByIds(ids: List<String>): List<MediaItemEntity> {
+        if (ids.isEmpty()) return emptyList()
+        return repository.mediaDao.getItemsByIds(ids)
     }
 
     fun updateSearchQuery(query: String) {
@@ -253,11 +393,17 @@ class WebplayMainViewModel(
     }
 
     fun refreshServer(server: ServerEntity) {
-        viewModelScope.launch { repository.syncSingleServer(server) }
+        viewModelScope.launch {
+            repository.syncSingleServer(server)
+            _categoryPreviews.value = emptyMap()
+        }
     }
 
     fun refreshAllActiveServers() {
-        viewModelScope.launch { repository.syncAllActiveServers() }
+        viewModelScope.launch {
+            repository.syncAllActiveServers()
+            _categoryPreviews.value = emptyMap()
+        }
     }
 
     fun toggleServerActive(server: ServerEntity, isActive: Boolean) {
@@ -266,20 +412,16 @@ class WebplayMainViewModel(
             if (!isActive && _selectedServerId.value == server.id) {
                 _selectedServerId.value = null
             }
+            _categoryPreviews.value = emptyMap()
         }
     }
 
     fun addServer(customName: String, hostUrl: String, username: String, password: String) {
         viewModelScope.launch {
             repository.addServerAndSync(customName, hostUrl, username, password)
+            _categoryPreviews.value = emptyMap()
         }
     }
-
-    private data class CatalogFilterParams(
-        val servers: List<ServerEntity>,
-        val serverId: Long?,
-        val mediaType: MediaType?
-    )
 }
 
 class WebplayViewModelFactory(private val repository: SourceRepository) : ViewModelProvider.Factory {
