@@ -584,6 +584,32 @@ class WebplayMainViewModel(
         }
     }
 
+    fun updateServer(
+        server: ServerEntity,
+        customName: String,
+        hostUrl: String,
+        username: String,
+        password: String
+    ) {
+        viewModelScope.launch {
+            repository.updateServerAndSync(server, customName, hostUrl, username, password)
+            _categoryPreviews.value = emptyMap()
+        }
+    }
+
+    fun deleteServer(server: ServerEntity) {
+        viewModelScope.launch {
+            repository.deleteServer(server.id)
+            if (_selectedServerId.value == server.id) {
+                _selectedServerId.value = null
+            }
+            if (_searchServerId.value == server.id) {
+                _searchServerId.value = null
+            }
+            _categoryPreviews.value = emptyMap()
+        }
+    }
+
     private data class HomeQueryParams(
         val servers: List<ServerEntity>,
         val serverId: Long?,
