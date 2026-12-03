@@ -14,6 +14,12 @@ interface ServerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertServer(server: ServerEntity): Long
 
+    @Update
+    suspend fun updateServer(server: ServerEntity)
+
+    @Query("DELETE FROM servers WHERE id = :serverId")
+    suspend fun deleteServerById(serverId: Long)
+
     @Query("UPDATE servers SET isActive = :isActive WHERE id = :serverId")
     suspend fun setServerActive(serverId: Long, isActive: Boolean)
 
