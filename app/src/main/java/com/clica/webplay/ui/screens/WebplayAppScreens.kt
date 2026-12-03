@@ -67,7 +67,9 @@ import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.VodInfoUiState
 import com.clica.webplay.ui.viewmodel.CategoryPageUiState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.viewmodel.FavoritesUiState
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
 // Paleta Premium WEBPLAY (Inspirada em Netflix / Cinevo / Viaplay)
@@ -93,7 +95,10 @@ private enum class NavSection(val label: String, val icon: ImageVector) {
 @Composable
 fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
+    val parentalState by viewModel.parentalState.collectAsState()
+    val favoriteKeys by viewModel.favoriteKeys.collectAsState()
     val configuration = LocalConfiguration.current
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
 
@@ -103,12 +108,14 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
     var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
+    var pendingAdultItem by remember { mutableStateOf<MediaItemEntity?>(null) }
 
-    // Persistência leve local (SharedPreferences) para Minha Lista e Histórico recente sem alterar o banco Room
-    val prefs = remember { context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE) }
-    var myListIds by remember {
-        mutableStateOf(prefs.getStringSet("my_list", emptySet())?.toSet() ?: emptySet())
+    // Migração única de favoritos antigos para o Room
+    LaunchedEffect(Unit) {
+        viewModel.migrateLegacyFavoritesIfNeeded(context)
     }
+
+    val prefs = remember { context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE) }
     var recentHistoryIds by remember {
         mutableStateOf(
             prefs.getString("recent_history", "")
@@ -118,29 +125,33 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         )
     }
 
-    fun toggleMyList(compositeId: String) {
-        val updated = if (compositeId in myListIds) myListIds - compositeId else myListIds + compositeId
-        myListIds = updated
-        prefs.edit().putStringSet("my_list", updated).apply()
-    }
-
     fun recordRecentHistory(compositeId: String) {
         val updated = (listOf(compositeId) + recentHistoryIds.filter { it != compositeId }).take(40)
         recentHistoryIds = updated
         prefs.edit().putString("recent_history", updated.joinToString(",")).apply()
     }
 
-    // Fluxo atualizado: TV ao Vivo -> Player imediato; Filmes -> Detalhes (sinopse + Assistir Agora); Séries -> Temporadas/Episódios
-    fun handleItemClick(item: MediaItemEntity) {
+    fun proceedOpenItem(item: MediaItemEntity) {
         if (activePlayback != null) return
         if (item.type == MediaType.LIVE_CHANNEL) {
             recordRecentHistory(item.compositeId)
-            val directSource = viewModel.buildDirectSource(item)
-            activePlaybackTitle = item.title
-            activePlayback = Triple(item, directSource, 0L)
+            scope.launch {
+                val bestSource = viewModel.resolveBestChannelSource(item)
+                activePlaybackTitle = item.logicalChannelName.ifBlank { item.title }
+                activePlayback = Triple(item, bestSource, 0L)
+            }
         } else {
             selectedItem = item
         }
+    }
+
+    // Intercepta qualquer tentativa de abrir conteúdo adulto enquanto o Controle Parental estiver bloqueado
+    fun handleItemClick(item: MediaItemEntity) {
+        if (viewModel.isItemAdultProtected(item)) {
+            pendingAdultItem = item
+            return
+        }
+        proceedOpenItem(item)
     }
 
     // Sincroniza filtro de tipo do ViewModel conforme a aba selecionada
@@ -157,13 +168,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     when {
         activePlayback != null -> {
             val (item, initialSource, startMs) = activePlayback!!
-            val compatibleSources by viewModel.observeCompatibleSources(item).collectAsState(initial = emptyList())
+            val compatibleSources by viewModel.observeChannelQualities(item).collectAsState(initial = emptyList())
+            val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             WebplayPlayerScreen(
                 mediaItem = item,
-                displayTitle = activePlaybackTitle ?: item.title,
+                displayTitle = activePlaybackTitle ?: item.logicalChannelName.ifBlank { item.title },
                 initialSource = initialSource,
                 compatibleSources = compatibleSources,
                 startPositionMs = startMs,
+                isFavorite = isFav,
+                onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onSaveProgress = { srvId, pos, dur -> viewModel.saveProgress(item, srvId, pos, dur) },
                 onClose = {
                     activePlayback = null
@@ -177,21 +191,26 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val history by viewModel.observeHistory(item).collectAsState(initial = null)
             val seriesCache by viewModel.seriesInfoCache.collectAsState()
             val vodCache by viewModel.vodInfoCache.collectAsState()
+            val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             MediaDetailsScreen(
                 mediaItem = item,
                 compatibleSources = compatibleSources,
                 watchHistory = history,
-                isInMyList = item.compositeId in myListIds,
+                isInMyList = isFav,
                 seriesInfoCache = seriesCache,
                 vodInfoCache = vodCache,
                 onLoadSeriesInfo = { srvId, serId, force -> viewModel.loadSeriesInfo(srvId, serId, force) },
                 onLoadVodInfo = { srvId, vodId, force -> viewModel.loadVodInfo(srvId, vodId, force) },
-                onToggleMyList = { toggleMyList(item.compositeId) },
+                onToggleMyList = { viewModel.toggleFavorite(item) },
                 onPlayFromSource = { source, resumeMs, customTitle ->
                     if (activePlayback == null) {
-                        recordRecentHistory(item.compositeId)
-                        activePlaybackTitle = customTitle ?: item.title
-                        activePlayback = Triple(item, source, resumeMs)
+                        if (viewModel.isItemAdultProtected(item)) {
+                            pendingAdultItem = item
+                        } else {
+                            recordRecentHistory(item.compositeId)
+                            activePlaybackTitle = customTitle ?: item.title
+                            activePlayback = Triple(item, source, resumeMs)
+                        }
                     }
                 },
                 onBack = { selectedItem = null }
@@ -216,22 +235,33 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 servers = state.servers,
                                 syncProgressMap = syncProgressMap,
                                 totalItemsCount = state.totalCatalogCount,
+                                parentalState = parentalState,
+                                onSetupParentalPin = viewModel::setupParentalPin,
+                                onToggleParentalEnabled = viewModel::setParentalEnabled,
+                                onChangeParentalPin = viewModel::changeParentalPin,
+                                onResetParentalPin = viewModel::resetParentalPinWithRecovery,
+                                onUnlockParentalTemporarily = viewModel::unlockParentalTemporarily,
+                                onLockParentalNow = viewModel::lockParentalNow,
                                 onRefreshServer = viewModel::refreshServer,
                                 onRefreshAll = viewModel::refreshAllActiveServers,
                                 onOpenServers = { currentSection = NavSection.SERVERS }
                             )
                         }
                         NavSection.MY_LIST -> {
-                            var savedItems by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
-                            LaunchedEffect(myListIds) {
-                                savedItems = viewModel.loadItemsByIds(myListIds.toList())
-                            }
-                            SimpleCollectionScreen(
-                                title = "Minha Lista",
-                                subtitle = "Filmes, séries e canais salvos para assistir depois",
-                                items = savedItems,
-                                emptyMessage = "Sua lista está vazia. Toque em '+ Minha Lista' em qualquer título para salvar.",
-                                onOpenItem = { handleItemClick(it) }
+                            val favState by viewModel.favoritesUiState.collectAsState()
+                            MyListScreen(
+                                favoritesState = favState,
+                                onSelectType = viewModel::setFavoriteTypeFilter,
+                                onSearchChange = viewModel::setFavoriteSearchQuery,
+                                onRemoveFavorite = viewModel::removeFavorite,
+                                onOpenFavorite = { fav ->
+                                    scope.launch {
+                                        val resolved = viewModel.resolveFavoriteToMediaItem(fav)
+                                        if (resolved != null) {
+                                            handleItemClick(resolved)
+                                        }
+                                    }
+                                }
                             )
                         }
                         NavSection.HISTORY -> {
@@ -290,7 +320,9 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     popularMovies = state.popularMovies,
                                     featuredSeries = state.featuredSeries,
                                     historyItems = historyItems,
-                                    myListIds = myListIds,
+                                    favoriteKeys = favoriteKeys,
+                                    isItemFavorited = { viewModel.contentGroupKey(it) in favoriteKeys },
+                                    hideAdult = parentalState.isLocked,
                                     onSelectServer = viewModel::selectServerFilter,
                                     onRequestCategoryPreview = { cat ->
                                         viewModel.loadCategoryPreviewIfNeeded(cat, state.selectedServerId, state.selectedMediaType)
@@ -299,7 +331,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         activeCategoryName = catName
                                         viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
                                     },
-                                    onToggleMyList = { toggleMyList(it) },
+                                    onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onOpenItemDetails = { handleItemClick(it) },
                                     onOpenInfo = { selectedItem = it },
                                     onOpenSearch = { showSearchOverlay = true },
@@ -361,6 +393,24 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 }
             }
         }
+    }
+
+    // Diálogo de PIN quando um conteúdo adulto é acionado com o Controle Parental ativo
+    pendingAdultItem?.let { adultItem ->
+        PinVerificationDialog(
+            title = "Conteúdo Protegido (+18)",
+            subtitle = "Informe o PIN do Controle Parental para desbloquear esta sessão.",
+            onVerifyPin = { enteredPin ->
+                val ok = viewModel.unlockParentalTemporarily(enteredPin)
+                if (ok) {
+                    val target = adultItem
+                    pendingAdultItem = null
+                    proceedOpenItem(target)
+                }
+                ok
+            },
+            onDismiss = { pendingAdultItem = null }
+        )
     }
 }
 
@@ -560,11 +610,13 @@ private fun StreamingHomeScreen(
     popularMovies: List<MediaItemEntity>,
     featuredSeries: List<MediaItemEntity>,
     historyItems: List<MediaItemEntity>,
-    myListIds: Set<String>,
+    favoriteKeys: Set<String>,
+    isItemFavorited: (MediaItemEntity) -> Boolean,
+    hideAdult: Boolean,
     onSelectServer: (Long?) -> Unit,
     onRequestCategoryPreview: (String) -> Unit,
     onOpenCategoryAll: (String) -> Unit,
-    onToggleMyList: (String) -> Unit,
+    onToggleFavorite: (MediaItemEntity) -> Unit,
     onOpenItemDetails: (MediaItemEntity) -> Unit,
     onOpenInfo: (MediaItemEntity) -> Unit,
     onOpenSearch: () -> Unit,
@@ -587,9 +639,9 @@ private fun StreamingHomeScreen(
                 if (featuredItem != null) {
                     HeroBannerContent(
                         item = featuredItem,
-                        isInMyList = featuredItem.compositeId in myListIds,
+                        isInMyList = isItemFavorited(featuredItem),
                         onPlay = { onQuickPlay(featuredItem) },
-                        onToggleMyList = { onToggleMyList(featuredItem.compositeId) },
+                        onToggleMyList = { onToggleFavorite(featuredItem) },
                         onInfo = { onOpenInfo(featuredItem) }
                     )
                 } else {
@@ -739,7 +791,7 @@ private fun StreamingHomeScreen(
 
         // 7. CARROSSÉIS SOB DEMANDA POR CATEGORIA COM CONTADOR REAL E BOTÃO "VER TODOS ->"
         items(categories, key = { "cat_row_${it.category}" }) { catItem ->
-            val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}"
+            val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$hideAdult"
             val previewList = categoryPreviews[previewKey]
 
             LaunchedEffect(previewKey) {
@@ -1053,9 +1105,9 @@ private fun HeroBannerContent(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp)
                 ) {
                     Icon(
-                        imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
-                        contentDescription = null,
-                        tint = Color.White,
+                        imageVector = if (isInMyList) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorito",
+                        tint = if (isInMyList) AccentRed else Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
@@ -1395,7 +1447,7 @@ private fun LiveTvEpgScreen(
     var isLoading by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
 
-    LaunchedEffect(selectedServerId, selectedCategory) {
+    LaunchedEffect(selectedServerId, selectedCategory, categories) {
         isLoading = true
         val firstPage = onLoadPage(selectedServerId, selectedCategory, 0)
         channels = firstPage
@@ -1514,7 +1566,7 @@ private fun LiveTvEpgScreen(
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = channel.title,
+                                    text = channel.logicalChannelName.ifBlank { channel.title },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
@@ -1529,7 +1581,7 @@ private fun LiveTvEpgScreen(
                                     .background(AccentRed.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Text("LIVE", color = AccentRed, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                Text(if (channel.qualityLabel.isNotBlank() && channel.qualityLabel != "Padrão") channel.qualityLabel else "LIVE", color = AccentRed, fontSize = 10.sp, fontWeight = FontWeight.Black)
                             }
                         }
                     }
@@ -1574,10 +1626,177 @@ private fun SimpleCollectionScreen(
 }
 
 @Composable
+private fun MyListScreen(
+    favoritesState: FavoritesUiState,
+    onSelectType: (MediaType?) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onRemoveFavorite: (String) -> Unit,
+    onOpenFavorite: (FavoriteEntity) -> Unit
+) {
+    val context = LocalContext.current
+
+    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Favorite, contentDescription = null, tint = AccentRed, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("Minha Lista", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                Text("Seus filmes, séries e canais favoritos", color = TextSecondary, fontSize = 12.sp)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Busca interna na Minha Lista
+        OutlinedTextField(
+            value = favoritesState.searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Pesquisar na Minha Lista...", color = TextSecondary, fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+            trailingIcon = {
+                if (favoritesState.searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "Limpar", tint = TextSecondary)
+                    }
+                }
+            },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedContainerColor = BgGraphite,
+                unfocusedContainerColor = BgGraphite,
+                focusedBorderColor = AccentRed,
+                unfocusedBorderColor = BorderSubtle
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        // Separação em Todos / Filmes / Séries / Canais de TV
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                PremiumFilterPill("Todos", favoritesState.selectedType == null) { onSelectType(null) }
+            }
+            item {
+                PremiumFilterPill("Filmes", favoritesState.selectedType == MediaType.MOVIE) { onSelectType(MediaType.MOVIE) }
+            }
+            item {
+                PremiumFilterPill("Séries", favoritesState.selectedType == MediaType.SERIES) { onSelectType(MediaType.SERIES) }
+            }
+            item {
+                PremiumFilterPill("Canais de TV", favoritesState.selectedType == MediaType.LIVE_CHANNEL) { onSelectType(MediaType.LIVE_CHANNEL) }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        if (favoritesState.items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (favoritesState.searchQuery.isNotBlank()) {
+                        "Nenhum favorito encontrado para \"${favoritesState.searchQuery}\"."
+                    } else {
+                        "Sua lista está vazia. Toque no ícone de coração em filmes, séries ou canais para salvar aqui."
+                    },
+                    color = TextSecondary,
+                    fontSize = 14.sp
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 136.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(favoritesState.items, key = { it.contentGroupKey }) { fav ->
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenFavorite(fav) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(195.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BgGraphite)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!fav.posterUrl.isNullOrBlank()) {
+                                SubcomposeAsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(fav.posterUrl)
+                                        .size(260, 380)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = fav.title,
+                                    contentScale = if (fav.type == MediaType.LIVE_CHANNEL) ContentScale.Fit else ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    error = { MediaFallbackIcon(fav.type) }
+                                )
+                            } else {
+                                MediaFallbackIcon(fav.type)
+                            }
+
+                            // Botão rápido de remover dos favoritos
+                            IconButton(
+                                onClick = { onRemoveFavorite(fav.contentGroupKey) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(30.dp)
+                                    .background(Color.Black.copy(alpha = 0.7f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = "Remover dos favoritos",
+                                    tint = AccentRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(fav.type.label, color = AccentRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = fav.title,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsScreen(
     servers: List<ServerEntity>,
     syncProgressMap: Map<Long, SyncProgressState>,
     totalItemsCount: Int,
+    parentalState: ParentalControlState,
+    onSetupParentalPin: (String, String, String, String) -> Result<Unit>,
+    onToggleParentalEnabled: (Boolean, String?) -> Result<Unit>,
+    onChangeParentalPin: (String, String, String) -> Result<Unit>,
+    onResetParentalPin: (String, String, String) -> Result<Unit>,
+    onUnlockParentalTemporarily: (String) -> Boolean,
+    onLockParentalNow: () -> Unit,
     onRefreshServer: (ServerEntity) -> Unit,
     onRefreshAll: () -> Unit,
     onOpenServers: () -> Unit
@@ -1640,6 +1859,18 @@ private fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        item {
+            ParentalControlSettingsSection(
+                parentalState = parentalState,
+                onSetupPin = onSetupParentalPin,
+                onToggleEnabled = onToggleParentalEnabled,
+                onChangePin = onChangeParentalPin,
+                onResetPinWithRecovery = onResetParentalPin,
+                onUnlockTemporarily = onUnlockParentalTemporarily,
+                onLockNow = onLockParentalNow
+            )
         }
 
         item {
@@ -2049,9 +2280,9 @@ fun MediaDetailsScreen(
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
-                        contentDescription = null,
-                        tint = Color.White,
+                        imageVector = if (isInMyList) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorito",
+                        tint = if (isInMyList) AccentRed else Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
@@ -2478,6 +2709,8 @@ fun WebplayPlayerScreen(
     initialSource: ContentSourceUiModel,
     compatibleSources: List<ContentSourceUiModel>,
     startPositionMs: Long,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onSaveProgress: (Long, Long, Long) -> Unit,
     onClose: () -> Unit
 ) {
@@ -2486,7 +2719,21 @@ fun WebplayPlayerScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    val isLiveChannel = mediaItem.type == MediaType.LIVE_CHANNEL
+
+    // Monta lista ordenada de fontes reais disponíveis (sem duplicar URLs)
+    val allAvailableSources = remember(compatibleSources, initialSource) {
+        val list = if (compatibleSources.isNotEmpty()) compatibleSources else listOf(initialSource)
+        list.distinctBy { it.streamUrl }
+    }
+
     var currentSource by remember { mutableStateOf(initialSource) }
+    var previousWorkingSource by remember { mutableStateOf<ContentSourceUiModel?>(null) }
+    var isAutoQuality by remember { mutableStateOf(true) }
+    var failedUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var qualitySwitchBanner by remember { mutableStateOf<String?>(null) }
+    var showQualityMenu by remember { mutableStateOf(false) }
+
     var playbackError by remember { mutableStateOf(false) }
     var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -2495,6 +2742,14 @@ fun WebplayPlayerScreen(
     var showSubtitlesDialog by remember { mutableStateOf(false) }
     var subtitleOptions by remember { mutableStateOf<List<SubtitleTrackOption>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
+
+    // Oculta aviso discreto de troca/recuperação de qualidade após 3 segundos
+    LaunchedEffect(qualitySwitchBanner) {
+        if (qualitySwitchBanner != null) {
+            delay(3200)
+            qualitySwitchBanner = null
+        }
+    }
 
     DisposableEffect(activity, isLandscape) {
         val window = activity?.window
@@ -2517,33 +2772,70 @@ fun WebplayPlayerScreen(
         }
     }
 
-    val exoPlayer = remember(currentSource, retryToken) {
+    // Cria uma única instância de ExoPlayer e troca apenas o MediaItem ao alternar qualidade
+    val exoPlayer = remember(context) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 30000, 2500, 5000)
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .build().apply {
-            trackSelectionParameters = trackSelectionParameters
-                .buildUpon()
-                .setPreferredTextLanguages("pt", "pt-BR", "por")
-                .build()
-            setMediaItem(MediaItem.fromUri(currentSource.streamUrl))
-            if (lastPositionMs > 0L) seekTo(lastPositionMs)
-            prepare()
-            playWhenReady = true
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setPreferredTextLanguages("pt", "pt-BR", "por")
+                    .build()
+            }
+    }
+
+    // Atualiza o fluxo de mídia no mesmo player (troca rápida sem fechar a tela nem recriar ExoPlayer)
+    LaunchedEffect(currentSource.streamUrl, retryToken) {
+        isBuffering = true
+        playbackError = false
+        exoPlayer.setMediaItem(MediaItem.fromUri(currentSource.streamUrl))
+        if (!isLiveChannel && lastPositionMs > 0L) {
+            exoPlayer.seekTo(lastPositionMs)
         }
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
     }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    // Marca a fonte atual como estável/funcionando para eventual retorno automático
+                    previousWorkingSource = currentSource
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+                val failedUrl = currentSource.streamUrl
+                failedUrls = failedUrls + failedUrl
+
+                // Recuperação automática para TV ao Vivo:
+                // 1. Se o usuário trocou de qualidade e a nova falhou, retorna automaticamente à fonte anterior
+                val prev = previousWorkingSource
+                if (isLiveChannel && prev != null && prev.streamUrl != failedUrl && prev.streamUrl !in failedUrls) {
+                    qualitySwitchBanner = "Qualidade indisponível. Retornando para ${prev.qualityLabel.ifBlank { "fonte anterior" }}."
+                    currentSource = prev
+                    return
+                }
+
+                // 2. Se estiver em modo Auto, tenta automaticamente a próxima melhor qualidade disponível
+                if (isLiveChannel && isAutoQuality) {
+                    val nextBest = allAvailableSources.firstOrNull {
+                        it.isAvailable && it.streamUrl !in failedUrls
+                    }
+                    if (nextBest != null) {
+                        qualitySwitchBanner = "Ajustando qualidade para ${nextBest.qualityLabel.ifBlank { nextBest.serverName }}..."
+                        currentSource = nextBest
+                        return
+                    }
+                }
+
                 playbackErrorMessage = error.localizedMessage ?: "Erro de conexão ou stream indisponível."
                 playbackError = true
             }
@@ -2581,7 +2873,7 @@ fun WebplayPlayerScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(exoPlayer, currentSource.serverId) {
         while (true) {
             delay(5000)
             if (exoPlayer.isPlaying) {
@@ -2611,12 +2903,31 @@ fun WebplayPlayerScreen(
             )
         }
 
+        // Aviso discreto durante troca ou recuperação de qualidade
+        qualitySwitchBanner?.let { msg ->
+            Surface(
+                color = Color.Black.copy(alpha = 0.8f),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 84.dp)
+            ) {
+                Text(
+                    text = msg,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         // Barra Superior Minimalista do Player
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent))
+                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent))
                 )
                 .padding(horizontal = 10.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2635,16 +2946,67 @@ fun WebplayPlayerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val qualityBadge = currentSource.qualityLabel.takeIf { it.isNotBlank() && it != "Padrão" }
+                    val subInfo = buildList {
+                        add(currentSource.serverName)
+                        if (qualityBadge != null) add(if (isAutoQuality) "Auto ($qualityBadge)" else qualityBadge)
+                    }.joinToString(" • ")
                     Text(
-                        text = currentSource.serverName,
+                        text = subInfo,
                         color = AccentRed,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Botão de Favorito (Coração) no Player (TV ao Vivo, Filmes e Séries)
+                IconButton(onClick = onToggleFavorite) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorito",
+                        tint = if (isFavorite) AccentRed else Color.White
+                    )
+                }
+
+                // Seletor de Qualidade para TV ao Vivo (aparece sempre que houver 1+ fontes de canal)
+                if (isLiveChannel && allAvailableSources.isNotEmpty()) {
+                    val activeLabel = if (isAutoQuality) {
+                        "Auto"
+                    } else {
+                        currentSource.qualityLabel.ifBlank { "Qualidade" }
+                    }
+                    Surface(
+                        onClick = { showQualityMenu = true },
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.8f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HighQuality,
+                                contentDescription = "Qualidade",
+                                tint = AccentRed,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = activeLabel,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+
                 IconButton(onClick = { showSubtitlesDialog = true }) {
                     Icon(
                         imageVector = Icons.Default.Subtitles,
@@ -2662,6 +3024,65 @@ fun WebplayPlayerScreen(
                     Icon(Icons.Default.ScreenRotation, contentDescription = "Girar tela", tint = Color.White)
                 }
             }
+        }
+
+        // Menu Discreto de Troca de Qualidade (Touch + Controle Remoto Android TV)
+        if (showQualityMenu && isLiveChannel) {
+            AlertDialog(
+                containerColor = BgGraphite,
+                onDismissRequest = { showQualityMenu = false },
+                title = {
+                    Column {
+                        Text(displayTitle.uppercase(), color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                        Text("Selecionar Qualidade", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Opção Auto (Melhor disponível)
+                        val bestAuto = allAvailableSources.firstOrNull { it.isAvailable } ?: currentSource
+                        QualityOptionRow(
+                            label = "Auto (${bestAuto.qualityLabel.ifBlank { "Melhor disponível" }})",
+                            subtitle = "Seleciona automaticamente a melhor fonte",
+                            selected = isAutoQuality,
+                            onClick = {
+                                isAutoQuality = true
+                                failedUrls = emptySet()
+                                if (currentSource.streamUrl != bestAuto.streamUrl) {
+                                    qualitySwitchBanner = "Trocando para Auto (${bestAuto.qualityLabel.ifBlank { bestAuto.serverName }})..."
+                                    currentSource = bestAuto
+                                }
+                                showQualityMenu = false
+                            }
+                        )
+
+                        // Opções reais disponíveis para o canal lógico (4K, Full HD, HD, SD, etc.)
+                        val qualityCounts = allAvailableSources.groupingBy { it.qualityLabel.ifBlank { "Padrão" } }.eachCount()
+                        allAvailableSources.forEach { src ->
+                            val qLabel = src.qualityLabel.ifBlank { "Padrão" }
+                            val isSelected = !isAutoQuality && currentSource.streamUrl == src.streamUrl
+                            val showServerTag = (qualityCounts[qLabel] ?: 0) > 1 || allAvailableSources.map { it.serverId }.distinct().size > 1
+                            QualityOptionRow(
+                                label = qLabel,
+                                subtitle = if (showServerTag) src.serverName else null,
+                                selected = isSelected,
+                                onClick = {
+                                    isAutoQuality = false
+                                    failedUrls = failedUrls - src.streamUrl
+                                    if (currentSource.streamUrl != src.streamUrl) {
+                                        qualitySwitchBanner = "Trocando para $qLabel..."
+                                        currentSource = src
+                                    }
+                                    showQualityMenu = false
+                                }
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showQualityMenu = false }) { Text("Fechar", color = TextSecondary) }
+                }
+            )
         }
 
         if (showSubtitlesDialog) {
@@ -2721,7 +3142,7 @@ fun WebplayPlayerScreen(
         }
 
         if (playbackError) {
-            val alternatives = compatibleSources.filter { it.serverId != currentSource.serverId && it.isAvailable }
+            val alternatives = allAvailableSources.filter { it.streamUrl != currentSource.streamUrl && it.isAvailable }
             AlertDialog(
                 containerColor = BgGraphite,
                 onDismissRequest = { playbackError = false },
@@ -2737,6 +3158,7 @@ fun WebplayPlayerScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
                             onClick = {
                                 playbackError = false
+                                failedUrls = failedUrls - currentSource.streamUrl
                                 isBuffering = true
                                 retryToken++
                             },
@@ -2745,17 +3167,20 @@ fun WebplayPlayerScreen(
                             Text("Tentar Novamente", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                         if (alternatives.isNotEmpty()) {
-                            Text("Ou escolha outra fonte compatível:", color = Color.White, fontSize = 13.sp)
-                            alternatives.forEach { alt ->
+                            Text("Ou escolha outra qualidade/fonte disponível:", color = Color.White, fontSize = 13.sp)
+                            alternatives.take(5).forEach { alt ->
                                 Button(
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BgGraphiteLight),
                                     onClick = {
                                         playbackError = false
+                                        isAutoQuality = false
+                                        failedUrls = failedUrls - alt.streamUrl
                                         currentSource = alt
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Tentar via ${alt.serverName}", color = Color.White)
+                                    val qTag = alt.qualityLabel.takeIf { it.isNotBlank() && it != "Padrão" }?.let { " • $it" } ?: ""
+                                    Text("${alt.serverName}$qTag", color = Color.White)
                                 }
                             }
                         }
@@ -2765,6 +3190,55 @@ fun WebplayPlayerScreen(
                     TextButton(onClick = onClose) { Text("Sair do Player", color = TextSecondary) }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun QualityOptionRow(
+    label: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(8.dp),
+        color = when {
+            isFocused -> AccentRed.copy(alpha = 0.28f)
+            selected -> BgGraphiteLight
+            else -> Color.Transparent
+        },
+        border = BorderStroke(
+            width = if (isFocused || selected) 1.5.dp else 1.dp,
+            color = when {
+                isFocused -> Color.White
+                selected -> AccentRed
+                else -> BorderSubtle
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (selected) "✓  $label" else label,
+                    color = if (selected) AccentRed else Color.White,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 14.sp
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(text = subtitle, color = TextSecondary, fontSize = 11.sp)
+                }
+            }
         }
     }
 }
