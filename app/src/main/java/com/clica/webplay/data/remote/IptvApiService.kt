@@ -5,6 +5,7 @@ import android.util.JsonToken
 import com.clica.webplay.data.local.MediaItemEntity
 import com.clica.webplay.data.local.MediaType
 import com.clica.webplay.data.local.ServerEntity
+import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -459,6 +460,7 @@ class IptvApiService {
                     var categoryId = ""
                     var categoryName = ""
                     var icon: String? = null
+                    var apiAdultFlag: String? = null
 
                     reader.beginObject()
                     while (reader.hasNext()) {
@@ -475,6 +477,7 @@ class IptvApiService {
                             "tmdb" -> tmdb = readAsString(reader).takeIf { it.isNotBlank() && it != "null" && it != "0" }
                             "category_id" -> categoryId = readAsString(reader)
                             "category_name" -> categoryName = readAsString(reader)
+                            "is_adult" -> apiAdultFlag = readAsString(reader)
                             "stream_icon", "cover" -> {
                                 val raw = readAsString(reader).trim()
                                 if (raw.isNotBlank() && raw != "null") {
@@ -505,6 +508,15 @@ class IptvApiService {
                         MediaType.SERIES -> "ser"
                     }
 
+                    val isAdult = ContentClassifier.isAdultContent(
+                        title = finalName,
+                        category = resolvedCategory,
+                        apiAdultFlag = apiAdultFlag
+                    )
+                    val channelAnalysis = if (type == MediaType.LIVE_CHANNEL) {
+                        ContentClassifier.analyzeLiveChannel(finalName)
+                    } else null
+
                     batchBuffer.add(
                         MediaItemEntity(
                             compositeId = "${serverId}_${prefix}_$finalId",
@@ -517,7 +529,12 @@ class IptvApiService {
                             category = resolvedCategory,
                             posterUrl = sanitizeImageUrl(icon, cleanHost),
                             streamUrl = streamUrl,
-                            isAvailable = true
+                            isAvailable = true,
+                            isAdult = isAdult,
+                            logicalChannelKey = channelAnalysis?.logicalKey ?: "",
+                            logicalChannelName = channelAnalysis?.displayName ?: "",
+                            qualityLabel = channelAnalysis?.qualityLabel ?: "",
+                            qualityRank = channelAnalysis?.qualityRank ?: 0
                         )
                     )
                     totalCount++
