@@ -61,6 +61,8 @@ import com.clica.webplay.R
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.repository.SyncProgressState
+import com.clica.webplay.ui.viewmodel.VodInfoUiState
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 
@@ -123,16 +125,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         prefs.edit().putString("recent_history", updated.joinToString(",")).apply()
     }
 
-    // Reprodução automática ao clicar: Canais e Filmes abrem o player direto; Séries abrem Temporadas/Episódios
+    // Fluxo atualizado: TV ao Vivo -> Player imediato; Filmes -> Detalhes (sinopse + Assistir Agora); Séries -> Temporadas/Episódios
     fun handleItemClick(item: MediaItemEntity) {
-        if (activePlayback != null) return // Evita abrir múltiplas reproduções simultâneas
-        if (item.type == MediaType.SERIES) {
-            selectedItem = item
-        } else {
+        if (activePlayback != null) return
+        if (item.type == MediaType.LIVE_CHANNEL) {
             recordRecentHistory(item.compositeId)
             val directSource = viewModel.buildDirectSource(item)
             activePlaybackTitle = item.title
             activePlayback = Triple(item, directSource, 0L)
+        } else {
+            selectedItem = item
         }
     }
 
@@ -168,13 +170,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val compatibleSources by viewModel.observeCompatibleSources(item).collectAsState(initial = emptyList())
             val history by viewModel.observeHistory(item).collectAsState(initial = null)
             val seriesCache by viewModel.seriesInfoCache.collectAsState()
+            val vodCache by viewModel.vodInfoCache.collectAsState()
             MediaDetailsScreen(
                 mediaItem = item,
                 compatibleSources = compatibleSources,
                 watchHistory = history,
                 isInMyList = item.compositeId in myListIds,
                 seriesInfoCache = seriesCache,
+                vodInfoCache = vodCache,
                 onLoadSeriesInfo = { srvId, serId, force -> viewModel.loadSeriesInfo(srvId, serId, force) },
+                onLoadVodInfo = { srvId, vodId, force -> viewModel.loadVodInfo(srvId, vodId, force) },
                 onToggleMyList = { toggleMyList(item.compositeId) },
                 onPlayFromSource = { source, resumeMs, customTitle ->
                     if (activePlayback == null) {
@@ -200,10 +205,13 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             )
                         }
                         NavSection.SETTINGS -> {
+                            val syncProgressMap by viewModel.syncProgressMap.collectAsState()
                             SettingsScreen(
-                                serversCount = state.servers.size,
-                                activeServersCount = state.servers.count { it.isActive },
+                                servers = state.servers,
+                                syncProgressMap = syncProgressMap,
                                 totalItemsCount = state.catalogItems.size,
+                                onRefreshServer = viewModel::refreshServer,
+                                onRefreshAll = viewModel::refreshAllActiveServers,
                                 onOpenServers = { currentSection = NavSection.SERVERS }
                             )
                         }
@@ -265,21 +273,25 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         }
                     }
 
-                    // Overlay de Busca Global Inteligente
+                    // Overlay de Busca Global Inteligente (independente da aba ativa)
                     if (showSearchOverlay) {
+                        val searchState by viewModel.searchUiState.collectAsState()
+                        val rawQuery by viewModel.rawSearchQuery.collectAsState()
                         GlobalSearchOverlay(
-                            query = state.searchQuery,
+                            query = rawQuery,
                             servers = state.servers,
-                            selectedServerId = state.selectedServerId,
-                            results = state.catalogItems,
+                            selectedServerId = searchState.selectedServerId,
+                            selectedMediaType = searchState.selectedMediaType,
+                            results = searchState.results,
                             onQueryChange = viewModel::updateSearchQuery,
-                            onSelectServer = viewModel::selectServerFilter,
+                            onSelectServer = viewModel::selectSearchServer,
+                            onSelectMediaType = viewModel::selectSearchMediaType,
                             onOpenItem = {
                                 showSearchOverlay = false
                                 handleItemClick(it)
                             },
                             onClose = {
-                                viewModel.updateSearchQuery("")
+                                viewModel.clearSearch()
                                 showSearchOverlay = false
                             }
                         )
@@ -1341,44 +1353,149 @@ private fun SimpleCollectionScreen(
 
 @Composable
 private fun SettingsScreen(
-    serversCount: Int,
-    activeServersCount: Int,
+    servers: List<ServerEntity>,
+    syncProgressMap: Map<Long, SyncProgressState>,
     totalItemsCount: Int,
+    onRefreshServer: (ServerEntity) -> Unit,
+    onRefreshAll: () -> Unit,
     onOpenServers: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(id = R.drawable.logo_clica),
-                contentDescription = "WEBPLAY",
-                modifier = Modifier.size(44.dp).clip(CircleShape)
-            )
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text("Configurações WEBPLAY", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-                Text("Interface Premium • Mobile & Android TV", color = TextSecondary, fontSize = 12.sp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(BgDeepBlack),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(id = R.drawable.logo_clica),
+                    contentDescription = "WEBPLAY",
+                    modifier = Modifier.size(44.dp).clip(CircleShape)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Configurações WEBPLAY", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                    Text("Status da Sincronização • Catálogo Completo", color = TextSecondary, fontSize = 12.sp)
+                }
             }
         }
-        Spacer(Modifier.height(22.dp))
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = BgGraphite),
-            border = BorderStroke(1.dp, BorderSubtle),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Resumo do Catálogo", color = AccentRed, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("Servidores cadastrados: $serversCount ($activeServersCount ativos)", color = Color.White, fontSize = 14.sp)
-                Text("Títulos unificados disponíveis: $totalItemsCount", color = Color.White, fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onOpenServers,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Icon(Icons.Default.Dns, contentDescription = null, tint = Color.White)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Gerenciar Fontes de Conteúdo", color = Color.White, fontWeight = FontWeight.Bold)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgGraphite),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("RESUMO DO CATÁLOGO", color = AccentRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
+                    Text(
+                        text = "Servidores cadastrados: ${servers.size} (${servers.count { it.isActive }} ativos)",
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "Total unificado no catálogo: $totalItemsCount títulos",
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onRefreshAll,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sincronizar Todos", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenServers,
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Gerenciar Fontes", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Status da Sincronização por Servidor",
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+
+        items(servers, key = { "sync_stat_${it.id}" }) { server ->
+            val progress = syncProgressMap[server.id]
+            val channels = progress?.takeIf { it.isSyncing }?.channelsReceived ?: server.channelsCount
+            val movies = progress?.takeIf { it.isSyncing }?.moviesReceived ?: server.moviesCount
+            val series = progress?.takeIf { it.isSyncing }?.seriesReceived ?: server.seriesCount
+            val storedTotal = progress?.storedCount?.takeIf { it > 0 } ?: (channels + movies + series)
+            val isSyncing = progress?.isSyncing == true || server.connectionStatus == ConnectionStatus.SYNCING
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BgGraphite),
+                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val dotColor = when {
+                                isSyncing -> Color(0xFFFFAB00)
+                                server.connectionStatus == ConnectionStatus.ONLINE -> Color(0xFF00E676)
+                                else -> Color(0xFFFF1744)
+                            }
+                            Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text(server.customName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                        TextButton(onClick = { onRefreshServer(server) }, enabled = !isSyncing) {
+                            Text(if (isSyncing) "Sincronizando..." else "Atualizar", color = AccentRed, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (isSyncing) {
+                        LinearProgressIndicator(
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                        )
+                        Text(
+                            text = progress?.stage ?: "Sincronizando em blocos...",
+                            color = Color(0xFFFFD54F),
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Text("TV ao vivo: $channels canais", color = Color(0xFFD5D5DF), fontSize = 13.sp)
+                    Text("Filmes: $movies filmes", color = Color(0xFFD5D5DF), fontSize = 13.sp)
+                    Text("Séries: $series séries", color = Color(0xFFD5D5DF), fontSize = 13.sp)
+                    Text(
+                        text = "Registros armazenados no banco: $storedTotal",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+
+                    val syncText = if (server.lastSyncTimestamp > 0L) {
+                        DateUtils.getRelativeTimeSpanString(server.lastSyncTimestamp).toString()
+                    } else "Nunca"
+                    Text("Última atualização: $syncText", color = TextSecondary, fontSize = 12.sp)
+
+                    val err = progress?.errorMessage
+                    if (!err.isNullOrBlank()) {
+                        Text("Erro: $err", color = Color(0xFFFF5252), fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -1390,16 +1507,26 @@ private fun GlobalSearchOverlay(
     query: String,
     servers: List<ServerEntity>,
     selectedServerId: Long?,
+    selectedMediaType: MediaType?,
     results: List<MediaItemEntity>,
     onQueryChange: (String) -> Unit,
     onSelectServer: (Long?) -> Unit,
+    onSelectMediaType: (MediaType?) -> Unit,
     onOpenItem: (MediaItemEntity) -> Unit,
     onClose: () -> Unit
 ) {
+    val groupedByType = remember(results) {
+        listOf(MediaType.MOVIE, MediaType.SERIES, MediaType.LIVE_CHANNEL)
+            .mapNotNull { type ->
+                val list = results.filter { it.type == type }
+                if (list.isEmpty()) null else type to list
+            }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDeepBlack.copy(alpha = 0.98f))
+            .background(BgDeepBlack.copy(alpha = 0.99f))
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1409,7 +1536,14 @@ private fun GlobalSearchOverlay(
             OutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Buscar filmes, séries ou canais...", color = TextSecondary) },
+                placeholder = { Text("Pesquisar filmes, séries ou canais...", color = TextSecondary) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Limpar", tint = TextSecondary)
+                        }
+                    }
+                },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
@@ -1424,26 +1558,79 @@ private fun GlobalSearchOverlay(
         }
 
         Spacer(Modifier.height(10.dp))
+
+        // Filtro por tipo de conteúdo
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) } }
+            item {
+                PremiumFilterPill("Todos", selectedMediaType == null) { onSelectMediaType(null) }
+            }
+            items(MediaType.entries) { type ->
+                PremiumFilterPill(type.label, selectedMediaType == type) { onSelectMediaType(type) }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Filtro por servidor
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                PremiumFilterPill("Todos Servidores", selectedServerId == null) { onSelectServer(null) }
+            }
             items(servers.filter { it.isActive }) { srv ->
-                PremiumFilterPill(srv.customName, selectedServerId == srv.id) { onSelectServer(srv.id) }
+                PremiumFilterPill(
+                    text = srv.customName,
+                    selected = selectedServerId == srv.id,
+                    statusOnline = srv.connectionStatus == ConnectionStatus.ONLINE
+                ) { onSelectServer(srv.id) }
             }
         }
 
         Spacer(Modifier.height(14.dp))
-        if (results.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhum resultado encontrado.", color = TextSecondary)
+
+        when {
+            query.trim().isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Digite o nome de um filme, série ou canal para pesquisar em todos os servidores.",
+                        color = TextSecondary,
+                        fontSize = 14.sp
+                    )
+                }
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 130.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(results, key = { it.compositeId }) { item ->
-                    PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+            results.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Nenhum resultado encontrado para \"$query\".", color = TextSecondary)
+                }
+            }
+            else -> {
+                Text(
+                    text = "${results.size} resultado(s) encontrado(s)",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    groupedByType.forEach { (type, itemsInType) ->
+                        item(key = "search_group_${type.name}") {
+                            Column {
+                                Text(
+                                    text = "${type.label} (${itemsInType.size})",
+                                    color = AccentRed,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(itemsInType.take(60), key = { "sr_${it.compositeId}" }) { item ->
+                                        PremiumPosterCard(item = item, onClick = { onOpenItem(item) })
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1475,7 +1662,9 @@ fun MediaDetailsScreen(
     watchHistory: WatchHistoryEntity?,
     isInMyList: Boolean,
     seriesInfoCache: Map<String, com.clica.webplay.ui.viewmodel.SeriesInfoUiState>,
+    vodInfoCache: Map<String, VodInfoUiState>,
     onLoadSeriesInfo: (Long, String, Boolean) -> Unit,
+    onLoadVodInfo: (Long, String, Boolean) -> Unit,
     onToggleMyList: () -> Unit,
     onPlayFromSource: (ContentSourceUiModel, Long, String?) -> Unit,
     onBack: () -> Unit
@@ -1491,11 +1680,14 @@ fun MediaDetailsScreen(
     val activeServerId = selectedSource?.serverId ?: mediaItem.serverId
     val seriesKey = "${activeServerId}_${mediaItem.remoteStreamId}"
     val seriesState = seriesInfoCache[seriesKey]
+    val vodState = vodInfoCache[seriesKey]
 
-    // Carrega temporadas e episódios automaticamente quando o item é uma SÉRIE
+    // Carrega detalhes reais (get_series_info para Séries e get_vod_info para Filmes)
     LaunchedEffect(mediaItem.compositeId, activeServerId) {
-        if (mediaItem.type == MediaType.SERIES) {
-            onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, false)
+        when (mediaItem.type) {
+            MediaType.SERIES -> onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, false)
+            MediaType.MOVIE -> onLoadVodInfo(activeServerId, mediaItem.remoteStreamId, false)
+            else -> Unit
         }
     }
 
@@ -1509,7 +1701,7 @@ fun MediaDetailsScreen(
         }
     }
 
-    val bannerUrl = seriesState?.data?.coverUrl ?: mediaItem.posterUrl
+    val bannerUrl = vodState?.data?.backdropUrl ?: seriesState?.data?.coverUrl ?: mediaItem.posterUrl
 
     Column(
         modifier = Modifier
@@ -1564,17 +1756,27 @@ fun MediaDetailsScreen(
             Spacer(Modifier.height(4.dp))
             val metaLine = buildList {
                 add(mediaItem.type.label)
-                add(mediaItem.category)
-                seriesState?.data?.releaseDate?.take(4)?.let { add(it) }
-                seriesState?.data?.rating?.let { add("★ $it") }
+                (vodState?.data?.genre ?: seriesState?.data?.genre ?: mediaItem.category).let { add(it) }
+                (vodState?.data?.releaseYear ?: seriesState?.data?.releaseDate?.take(4))?.let { add(it) }
+                vodState?.data?.duration?.let { add(it) }
+                vodState?.data?.ageRating?.let { add(it) }
+                (vodState?.data?.rating ?: seriesState?.data?.rating)?.let { add("★ $it") }
             }.joinToString("  •  ")
             Text(metaLine, color = AccentRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
-            // Sinopse da Série (quando retornada por get_series_info)
-            seriesState?.data?.synopsis?.let { plot ->
+            // Sinopse real (get_vod_info para Filmes ou get_series_info para Séries)
+            val realSynopsis = vodState?.data?.synopsis ?: seriesState?.data?.synopsis
+            if (mediaItem.type == MediaType.MOVIE && vodState?.isLoading == true) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = AccentRed, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Carregando informações do filme...", color = TextSecondary, fontSize = 12.sp)
+                }
+            } else if (!realSynopsis.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = plot,
+                    text = realSynopsis,
                     color = Color(0xFFD0D0DA),
                     fontSize = 13.sp,
                     lineHeight = 19.sp
@@ -1597,7 +1799,7 @@ fun MediaDetailsScreen(
                         Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR",
+                            text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR AGORA",
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold
                         )
