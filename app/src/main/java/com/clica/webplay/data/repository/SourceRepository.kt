@@ -2,6 +2,9 @@ package com.clica.webplay.data.repository
 
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import com.clica.webplay.data.util.ContentClassifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +25,7 @@ class SourceRepository(
     val serverDao: ServerDao,
     val mediaDao: MediaDao,
     val watchHistoryDao: WatchHistoryDao,
+    val favoriteDao: FavoriteDao,
     private val apiService: IptvApiService = IptvApiService()
 ) {
     private val _syncProgressMap = MutableStateFlow<Map<Long, SyncProgressState>>(emptyMap())
@@ -123,6 +127,42 @@ class SourceRepository(
                 password = password.trim()
             )
         )
+    }
+
+    suspend fun backfillClassificationIfNeeded() = withContext(Dispatchers.IO) {
+        try {
+            while (true) {
+                val batch = mediaDao.getUnclassifiedLiveChannels(500)
+                if (batch.isEmpty()) break
+                val updated = batch.map { item ->
+                    val analysis = ContentClassifier.analyzeLiveChannel(item.title)
+                    val adult = item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
+                    item.copy(
+                        isAdult = adult,
+                        logicalChannelKey = analysis.logicalKey,
+                        logicalChannelName = analysis.displayName,
+                        qualityLabel = analysis.qualityLabel,
+                        qualityRank = analysis.qualityRank
+                    )
+                }
+                mediaDao.insertAll(updated)
+            }
+
+            var offset = 0
+            val pageSize = 500
+            while (true) {
+                val page = mediaDao.getMediaPageForAdultScan(pageSize, offset)
+                if (page.isEmpty()) break
+                val flagged = page.filter { ContentClassifier.isAdultContent(it.title, it.category) }
+                    .map { it.copy(isAdult = true) }
+                if (flagged.isNotEmpty()) {
+                    mediaDao.insertAll(flagged)
+                }
+                if (page.size < pageSize) break
+                offset += pageSize
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     suspend fun seedDemoDataIfEmpty() {
@@ -228,7 +268,11 @@ class SourceRepository(
                 type = MediaType.LIVE_CHANNEL,
                 category = "Esportes",
                 posterUrl = null,
-                streamUrl = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+                streamUrl = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+                logicalChannelKey = "esportes_ao_vivo",
+                logicalChannelName = "Esportes Ao Vivo",
+                qualityLabel = "HD",
+                qualityRank = 200
             )
         )
         mediaDao.insertAll(demoItems)
