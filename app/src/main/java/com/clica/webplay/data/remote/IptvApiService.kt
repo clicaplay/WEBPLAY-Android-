@@ -8,6 +8,7 @@ import com.clica.webplay.data.local.ServerEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -28,24 +29,54 @@ data class SyncCatalogResult(
     val channelsCount: Int
 )
 
+data class SeriesEpisodeItem(
+    val episodeId: String,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val title: String,
+    val plot: String?,
+    val duration: String?,
+    val thumbnailUrl: String?,
+    val streamUrl: String
+)
+
+data class SeriesSeasonGroup(
+    val seasonNumber: Int,
+    val name: String,
+    val episodes: List<SeriesEpisodeItem>
+)
+
+data class SeriesInfoResult(
+    val seriesId: String,
+    val serverId: Long,
+    val synopsis: String?,
+    val coverUrl: String?,
+    val genre: String?,
+    val releaseDate: String?,
+    val rating: String?,
+    val seasons: List<SeriesSeasonGroup>
+)
+
 class IptvApiService {
+
+    private fun resolveCleanHost(hostUrl: String): String {
+        var rawHost = hostUrl.trim()
+        val apiIdx = rawHost.indexOf("/player_api.php", ignoreCase = true)
+        if (apiIdx != -1) rawHost = rawHost.substring(0, apiIdx)
+        val getIdx = rawHost.indexOf("/get.php", ignoreCase = true)
+        if (getIdx != -1) rawHost = rawHost.substring(0, getIdx)
+        rawHost = rawHost.trimEnd('/')
+        return if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
+            rawHost
+        } else {
+            "http://$rawHost"
+        }
+    }
 
     suspend fun fetchCatalog(server: ServerEntity): SyncCatalogResult = withContext(Dispatchers.IO) {
         clearError(server.id)
         try {
-            var rawHost = server.hostUrl.trim()
-            val apiIdx = rawHost.indexOf("/player_api.php", ignoreCase = true)
-            if (apiIdx != -1) rawHost = rawHost.substring(0, apiIdx)
-            val getIdx = rawHost.indexOf("/get.php", ignoreCase = true)
-            if (getIdx != -1) rawHost = rawHost.substring(0, getIdx)
-            rawHost = rawHost.trimEnd('/')
-
-            val cleanHost = if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
-                rawHost
-            } else {
-                "http://$rawHost"
-            }
-
+            val cleanHost = resolveCleanHost(server.hostUrl)
             val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
             val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
             val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
@@ -64,7 +95,7 @@ class IptvApiService {
                 throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
             }
 
-            // 2. Busca os mapas de categorias reais (category_id -> category_name)
+            // 2. Busca mapas de categorias reais (get_live_categories, get_vod_categories, get_series_categories)
             val liveCategories = fetchCategoryMap("$baseUrl&action=get_live_categories")
             val vodCategories = fetchCategoryMap("$baseUrl&action=get_vod_categories")
             val seriesCategories = fetchCategoryMap("$baseUrl&action=get_series_categories")
@@ -72,7 +103,7 @@ class IptvApiService {
             val items = mutableListOf<MediaItemEntity>()
             val maxPerCategory = 2500
 
-            // 3. Lê cada categoria em streaming (baixo consumo de RAM)
+            // 3. Lê cada categoria em streaming
             val channelsCount = streamCategory(
                 urlStr = "$baseUrl&action=get_live_streams",
                 serverId = server.id,
@@ -121,6 +152,137 @@ class IptvApiService {
         }
     }
 
+    /**
+     * Consulta get_series_info na Xtream Codes API para o servidor de origem da série,
+     * interpretando temporadas e episódios mesmo quando diferentes servidores variam o formato JSON.
+     */
+    suspend fun fetchSeriesInfo(server: ServerEntity, seriesId: String): SeriesInfoResult = withContext(Dispatchers.IO) {
+        val cleanHost = resolveCleanHost(server.hostUrl)
+        val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
+        val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
+        val urlStr = "$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_series_info&series_id=${URLEncoder.encode(seriesId.trim(), "UTF-8")}"
+
+        val rawJson = fetchSmallText(urlStr)
+        val root = JSONObject(rawJson)
+
+        val infoObj = root.optJSONObject("info")
+        val synopsis = infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+        val cover = sanitizeImageUrl(infoObj?.optString("cover")?.takeIf { it.isNotBlank() && it != "null" }, cleanHost)
+        val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
+        val releaseDate = (infoObj?.optString("releaseDate")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: infoObj?.optString("release_date")?.takeIf { it.isNotBlank() && it != "null" })
+        val rating = infoObj?.optString("rating")?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
+
+        // Mapeia nomes personalizados de temporadas se vierem no array "seasons"
+        val seasonNamesMap = mutableMapOf<Int, String>()
+        val seasonsArr = root.optJSONArray("seasons")
+        if (seasonsArr != null) {
+            for (i in 0 until seasonsArr.length()) {
+                val sObj = seasonsArr.optJSONObject(i) ?: continue
+                val sNum = sObj.optInt("season_number", -1)
+                val sName = sObj.optString("name", "").trim()
+                if (sNum >= 0 && sName.isNotBlank() && sName != "null") {
+                    seasonNamesMap[sNum] = sName
+                }
+            }
+        }
+
+        val seasonGroups = mutableListOf<SeriesSeasonGroup>()
+        val episodesNode = root.opt("episodes")
+
+        fun parseEpisodeArray(seasonNum: Int, arr: JSONArray): List<SeriesEpisodeItem> {
+            val list = mutableListOf<SeriesEpisodeItem>()
+            for (i in 0 until arr.length()) {
+                val epObj = arr.optJSONObject(i) ?: continue
+                val epId = epObj.optString("id", "").trim()
+                if (epId.isBlank() || epId == "null") continue
+
+                val epNum = epObj.optInt("episode_num", i + 1)
+                val rawTitle = epObj.optString("title", "").trim()
+                val title = if (rawTitle.isNotBlank() && rawTitle != "null") {
+                    rawTitle
+                } else {
+                    "Episódio ${epNum.toString().padStart(2, '0')}"
+                }
+                val ext = epObj.optString("container_extension", "mp4").trim().ifBlank { "mp4" }
+                val epInfo = epObj.optJSONObject("info")
+                val epPlot = epInfo?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+                val epDuration = epInfo?.optString("duration")?.takeIf { it.isNotBlank() && it != "null" && it != "00:00:00" }
+                val epThumb = sanitizeImageUrl(
+                    epInfo?.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: epObj.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" },
+                    cleanHost
+                )
+                val streamUrl = "$cleanHost/series/$encUser/$encPass/$epId.$ext"
+
+                list.add(
+                    SeriesEpisodeItem(
+                        episodeId = epId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = epNum,
+                        title = title,
+                        plot = epPlot,
+                        duration = epDuration,
+                        thumbnailUrl = epThumb,
+                        streamUrl = streamUrl
+                    )
+                )
+            }
+            return list.sortedBy { it.episodeNumber }
+        }
+
+        when (episodesNode) {
+            is JSONObject -> {
+                val keys = episodesNode.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = episodesNode.optJSONArray(key) ?: continue
+                    val seasonNum = key.toIntOrNull() ?: 1
+                    val parsed = parseEpisodeArray(seasonNum, arr)
+                    if (parsed.isNotEmpty()) {
+                        seasonGroups.add(
+                            SeriesSeasonGroup(
+                                seasonNumber = seasonNum,
+                                name = seasonNamesMap[seasonNum] ?: "Temporada $seasonNum",
+                                episodes = parsed
+                            )
+                        )
+                    }
+                }
+            }
+            is JSONArray -> {
+                // Alguns painéis retornam episodes como array de arrays (índice = temporada)
+                for (idx in 0 until episodesNode.length()) {
+                    val sub = episodesNode.opt(idx)
+                    if (sub is JSONArray) {
+                        val seasonNum = if (idx == 0) 1 else idx
+                        val parsed = parseEpisodeArray(seasonNum, sub)
+                        if (parsed.isNotEmpty()) {
+                            seasonGroups.add(
+                                SeriesSeasonGroup(
+                                    seasonNumber = seasonNum,
+                                    name = seasonNamesMap[seasonNum] ?: "Temporada $seasonNum",
+                                    episodes = parsed
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        SeriesInfoResult(
+            seriesId = seriesId,
+            serverId = server.id,
+            synopsis = synopsis,
+            coverUrl = cover,
+            genre = genre,
+            releaseDate = releaseDate,
+            rating = rating,
+            seasons = seasonGroups.sortedBy { it.seasonNumber }
+        )
+    }
+
     private fun fetchCategoryMap(urlStr: String): Map<String, String> {
         val map = mutableMapOf<String, String>()
         var conn: HttpURLConnection? = null
@@ -158,7 +320,6 @@ class IptvApiService {
                 }
             }
         } catch (_: Throwable) {
-            // Se falhar, usa nome padrão
         } finally {
             conn?.disconnect()
         }
@@ -270,7 +431,6 @@ class IptvApiService {
                 }
             }
         } catch (_: Throwable) {
-            // Falha isolada de uma categoria não derruba as demais
         } finally {
             conn?.disconnect()
         }
