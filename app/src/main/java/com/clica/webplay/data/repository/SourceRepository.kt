@@ -129,6 +129,29 @@ class SourceRepository(
         )
     }
 
+    suspend fun updateServerAndSync(
+        existing: ServerEntity,
+        customName: String,
+        hostUrl: String,
+        username: String,
+        password: String
+    ) {
+        val updated = existing.copy(
+            customName = customName.trim(),
+            hostUrl = hostUrl.trim(),
+            username = username.trim(),
+            password = password.trim()
+        )
+        serverDao.updateServer(updated)
+        syncSingleServer(updated)
+    }
+
+    suspend fun deleteServer(serverId: Long) {
+        serverDao.deleteServerById(serverId)
+        IptvApiService.clearError(serverId)
+        _syncProgressMap.value = _syncProgressMap.value - serverId
+    }
+
     suspend fun backfillClassificationIfNeeded() = withContext(Dispatchers.IO) {
         try {
             while (true) {
