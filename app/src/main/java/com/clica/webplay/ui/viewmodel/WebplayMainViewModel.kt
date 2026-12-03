@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesInfoResult
+import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.repository.SourceRepository
+import com.clica.webplay.data.repository.SyncProgressState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -15,8 +18,15 @@ data class WebplayUiState(
     val servers: List<ServerEntity> = emptyList(),
     val selectedServerId: Long? = null,
     val selectedMediaType: MediaType? = null,
-    val searchQuery: String = "",
     val catalogItems: List<MediaItemEntity> = emptyList()
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val selectedServerId: Long? = null,
+    val selectedMediaType: MediaType? = null,
+    val results: List<MediaItemEntity> = emptyList(),
+    val isSearching: Boolean = false
 )
 
 data class SeriesInfoUiState(
@@ -25,7 +35,13 @@ data class SeriesInfoUiState(
     val errorMessage: String? = null
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+data class VodInfoUiState(
+    val isLoading: Boolean = false,
+    val data: VodInfoResult? = null,
+    val errorMessage: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class WebplayMainViewModel(
     private val repository: SourceRepository
 ) : ViewModel() {
@@ -34,11 +50,19 @@ class WebplayMainViewModel(
 
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
-    private val _searchQuery = MutableStateFlow("")
 
-    // Cache em memória por "${serverId}_${seriesId}" para evitar chamadas repetidas à API
+    // Estado dedicado e independente para a Busca Global (não é contaminado pelo filtro da aba atual)
+    private val _searchQuery = MutableStateFlow("")
+    private val _searchServerId = MutableStateFlow<Long?>(null)
+    private val _searchMediaType = MutableStateFlow<MediaType?>(null)
+
     private val _seriesInfoCache = MutableStateFlow<Map<String, SeriesInfoUiState>>(emptyMap())
     val seriesInfoCache: StateFlow<Map<String, SeriesInfoUiState>> = _seriesInfoCache.asStateFlow()
+
+    private val _vodInfoCache = MutableStateFlow<Map<String, VodInfoUiState>>(emptyMap())
+    val vodInfoCache: StateFlow<Map<String, VodInfoUiState>> = _vodInfoCache.asStateFlow()
+
+    val syncProgressMap: StateFlow<Map<Long, SyncProgressState>> = repository.syncProgressMap
 
     init {
         viewModelScope.launch {
@@ -49,33 +73,63 @@ class WebplayMainViewModel(
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
         _selectedServerId,
-        _selectedMediaType,
-        _searchQuery
-    ) { servers, serverId, mediaType, query ->
-        FilterParams(servers, serverId, mediaType, query.trim())
+        _selectedMediaType
+    ) { servers, serverId, mediaType ->
+        CatalogFilterParams(servers, serverId, mediaType)
     }.flatMapLatest { params ->
-        val flow = if (params.query.isNotEmpty()) {
-            repository.mediaDao.globalSmartSearch(
-                query = IptvApiService.normalize(params.query),
-                type = params.mediaType,
-                serverId = params.serverId
-            )
-        } else {
-            repository.mediaDao.getUnifiedCatalog(
-                selectedServerId = params.serverId,
-                type = params.mediaType
-            )
-        }
-        flow.map { items ->
+        repository.mediaDao.getUnifiedCatalog(
+            selectedServerId = params.serverId,
+            type = params.mediaType
+        ).map { items ->
             WebplayUiState(
                 servers = params.servers,
                 selectedServerId = params.serverId,
                 selectedMediaType = params.mediaType,
-                searchQuery = params.query,
                 catalogItems = items
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WebplayUiState())
+
+    // Busca Global com debounce de 250ms, normalização sem acentos e suporte a múltiplas palavras
+    val searchUiState: StateFlow<SearchUiState> = combine(
+        _searchQuery.debounce(250L),
+        _searchServerId,
+        _searchMediaType
+    ) { query, serverId, mediaType ->
+        Triple(query, serverId, mediaType)
+    }.flatMapLatest { (rawQuery, serverId, mediaType) ->
+        val normalized = IptvApiService.normalize(rawQuery)
+        if (normalized.isBlank()) {
+            flowOf(
+                SearchUiState(
+                    query = rawQuery,
+                    selectedServerId = serverId,
+                    selectedMediaType = mediaType,
+                    results = emptyList(),
+                    isSearching = false
+                )
+            )
+        } else {
+            val likePattern = "%${normalized.replace(" ", "%")}%"
+            val startsWithPattern = "$normalized%"
+            repository.mediaDao.globalSmartSearch(
+                likePattern = likePattern,
+                startsWithPattern = startsWithPattern,
+                type = mediaType,
+                serverId = serverId
+            ).map { results ->
+                SearchUiState(
+                    query = rawQuery,
+                    selectedServerId = serverId,
+                    selectedMediaType = mediaType,
+                    results = results,
+                    isSearching = false
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchUiState())
+
+    val rawSearchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     fun selectServerFilter(serverId: Long?) {
         _selectedServerId.value = serverId
@@ -89,18 +143,44 @@ class WebplayMainViewModel(
         _searchQuery.value = query
     }
 
-    fun seriesCacheKey(serverId: Long, seriesId: String): String = "${serverId}_${seriesId}"
+    fun selectSearchServer(serverId: Long?) {
+        _searchServerId.value = serverId
+    }
 
-    /**
-     * Carrega temporadas e episódios da série usando exclusivamente as credenciais
-     * do servidor de origem selecionado, respeitando o cache em memória.
-     */
-    fun loadSeriesInfo(serverId: Long, seriesId: String, forceRefresh: Boolean = false) {
-        val key = seriesCacheKey(serverId, seriesId)
-        val current = _seriesInfoCache.value[key]
-        if (!forceRefresh && (current?.isLoading == true || current?.data != null)) {
-            return
+    fun selectSearchMediaType(type: MediaType?) {
+        _searchMediaType.value = type
+    }
+
+    fun clearSearch() {
+        _searchQuery.value = ""
+        _searchServerId.value = null
+        _searchMediaType.value = null
+    }
+
+    fun loadVodInfo(serverId: Long, vodId: String, forceRefresh: Boolean = false) {
+        val key = "${serverId}_${vodId}"
+        val current = _vodInfoCache.value[key]
+        if (!forceRefresh && (current?.isLoading == true || current?.data != null)) return
+
+        val server = uiState.value.servers.find { it.id == serverId } ?: return
+        _vodInfoCache.value = _vodInfoCache.value + (key to VodInfoUiState(isLoading = true))
+
+        viewModelScope.launch {
+            try {
+                val result = apiService.fetchVodInfo(server, vodId)
+                _vodInfoCache.value = _vodInfoCache.value + (key to VodInfoUiState(isLoading = false, data = result))
+            } catch (e: Throwable) {
+                _vodInfoCache.value = _vodInfoCache.value + (
+                    key to VodInfoUiState(isLoading = false, errorMessage = e.message)
+                )
+            }
         }
+    }
+
+    fun loadSeriesInfo(serverId: Long, seriesId: String, forceRefresh: Boolean = false) {
+        val key = "${serverId}_${seriesId}"
+        val current = _seriesInfoCache.value[key]
+        if (!forceRefresh && (current?.isLoading == true || current?.data != null)) return
 
         val server = uiState.value.servers.find { it.id == serverId }
         if (server == null) {
@@ -130,9 +210,6 @@ class WebplayMainViewModel(
         }
     }
 
-    /**
-     * Monta a fonte de reprodução imediata preservando o servidor de origem do item.
-     */
     fun buildDirectSource(item: MediaItemEntity): ContentSourceUiModel {
         val srv = uiState.value.servers.find { it.id == item.serverId }
         return ContentSourceUiModel(
@@ -179,6 +256,10 @@ class WebplayMainViewModel(
         viewModelScope.launch { repository.syncSingleServer(server) }
     }
 
+    fun refreshAllActiveServers() {
+        viewModelScope.launch { repository.syncAllActiveServers() }
+    }
+
     fun toggleServerActive(server: ServerEntity, isActive: Boolean) {
         viewModelScope.launch {
             repository.serverDao.setServerActive(server.id, isActive)
@@ -194,11 +275,10 @@ class WebplayMainViewModel(
         }
     }
 
-    private data class FilterParams(
+    private data class CatalogFilterParams(
         val servers: List<ServerEntity>,
         val serverId: Long?,
-        val mediaType: MediaType?,
-        val query: String
+        val mediaType: MediaType?
     )
 }
 
