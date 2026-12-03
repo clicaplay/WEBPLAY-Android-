@@ -1,5 +1,6 @@
 package com.clica.webplay.ui.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,7 @@ import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.repository.SyncProgressState
+import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
@@ -51,6 +53,12 @@ data class SearchUiState(
     val isSearching: Boolean = false
 )
 
+data class FavoritesUiState(
+    val selectedType: MediaType? = null,
+    val searchQuery: String = "",
+    val items: List<FavoriteEntity> = emptyList()
+)
+
 data class SeriesInfoUiState(
     val isLoading: Boolean = false,
     val data: SeriesInfoResult? = null,
@@ -65,27 +73,30 @@ data class VodInfoUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class WebplayMainViewModel(
-    private val repository: SourceRepository
+    private val repository: SourceRepository,
+    private val parentalManager: ParentalControlManager
 ) : ViewModel() {
 
     private val apiService = IptvApiService()
 
+    val parentalState: StateFlow<ParentalControlState> = parentalManager.state
+
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
-    // Cache leve de previews (apenas 15 itens por categoria visível)
     private val _categoryPreviews = MutableStateFlow<Map<String, List<MediaItemEntity>>>(emptyMap())
     val categoryPreviews: StateFlow<Map<String, List<MediaItemEntity>>> = _categoryPreviews.asStateFlow()
 
-    // Estado da tela completa da categoria (VER TODOS) com paginação de 40 itens
     private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
     val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
     private val pageSize = 40
 
-    // Estado dedicado para Busca Global
     private val _searchQuery = MutableStateFlow("")
     private val _searchServerId = MutableStateFlow<Long?>(null)
     private val _searchMediaType = MutableStateFlow<MediaType?>(null)
+
+    private val _favTypeFilter = MutableStateFlow<MediaType?>(null)
+    private val _favSearchQuery = MutableStateFlow("")
 
     private val _seriesInfoCache = MutableStateFlow<Map<String, SeriesInfoUiState>>(emptyMap())
     val seriesInfoCache: StateFlow<Map<String, SeriesInfoUiState>> = _seriesInfoCache.asStateFlow()
@@ -98,28 +109,34 @@ class WebplayMainViewModel(
     init {
         viewModelScope.launch {
             repository.seedDemoDataIfEmpty()
+            repository.backfillClassificationIfNeeded()
+        }
+        viewModelScope.launch {
+            parentalState.map { it.isLocked }.distinctUntilChanged().collect {
+                _categoryPreviews.value = emptyMap()
+            }
         }
     }
 
-    // Home leve: carrega apenas contagens de categorias e pequenos destaques (nunca 20.000 objetos na RAM)
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
         _selectedServerId,
-        _selectedMediaType
-    ) { servers, serverId, mediaType ->
-        Triple(servers, serverId, mediaType)
-    }.flatMapLatest { (servers, serverId, mediaType) ->
+        _selectedMediaType,
+        parentalState.map { it.isLocked }.distinctUntilChanged()
+    ) { servers, serverId, mediaType, hideAdult ->
+        HomeQueryParams(servers, serverId, mediaType, hideAdult)
+    }.flatMapLatest { params ->
         combine(
-            repository.mediaDao.observeTotalCount(serverId, mediaType),
-            repository.mediaDao.observeCategoryCounts(serverId, mediaType),
-            repository.mediaDao.observeRecentItems(serverId, mediaType, 15),
-            repository.mediaDao.observeRecentItems(serverId, MediaType.MOVIE, 10),
-            repository.mediaDao.observeRecentItems(serverId, MediaType.SERIES, 15)
+            repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, params.hideAdult),
+            repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, params.hideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, params.hideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, params.hideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, params.hideAdult)
         ) { totalCount, categories, recent, movies, series ->
             WebplayUiState(
-                servers = servers,
-                selectedServerId = serverId,
-                selectedMediaType = mediaType,
+                servers = params.servers,
+                selectedServerId = params.serverId,
+                selectedMediaType = params.mediaType,
                 totalCatalogCount = totalCount,
                 categories = categories,
                 recentItems = recent,
@@ -129,21 +146,21 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WebplayUiState())
 
-    // Busca Global com debounce de 250ms em 100% do banco SQLite
     val searchUiState: StateFlow<SearchUiState> = combine(
         _searchQuery.debounce(250L),
         _searchServerId,
-        _searchMediaType
-    ) { query, serverId, mediaType ->
-        Triple(query, serverId, mediaType)
-    }.flatMapLatest { (rawQuery, serverId, mediaType) ->
-        val normalized = IptvApiService.normalize(rawQuery)
+        _searchMediaType,
+        parentalState.map { it.isLocked }.distinctUntilChanged()
+    ) { query, serverId, mediaType, hideAdult ->
+        SearchQueryParams(query, serverId, mediaType, hideAdult)
+    }.flatMapLatest { params ->
+        val normalized = IptvApiService.normalize(params.query)
         if (normalized.isBlank()) {
             flowOf(
                 SearchUiState(
-                    query = rawQuery,
-                    selectedServerId = serverId,
-                    selectedMediaType = mediaType,
+                    query = params.query,
+                    selectedServerId = params.serverId,
+                    selectedMediaType = params.mediaType,
                     results = emptyList(),
                     isSearching = false
                 )
@@ -154,13 +171,14 @@ class WebplayMainViewModel(
             repository.mediaDao.globalSmartSearch(
                 likePattern = likePattern,
                 startsWithPattern = startsWithPattern,
-                type = mediaType,
-                serverId = serverId
+                type = params.mediaType,
+                serverId = params.serverId,
+                hideAdult = params.hideAdult
             ).map { results ->
                 SearchUiState(
-                    query = rawQuery,
-                    selectedServerId = serverId,
-                    selectedMediaType = mediaType,
+                    query = params.query,
+                    selectedServerId = params.serverId,
+                    selectedMediaType = params.mediaType,
                     results = results,
                     isSearching = false
                 )
@@ -169,6 +187,148 @@ class WebplayMainViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchUiState())
 
     val rawSearchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val favoriteKeys: StateFlow<Set<String>> = repository.favoriteDao.observeAllFavoriteKeys()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val favoritesUiState: StateFlow<FavoritesUiState> = combine(
+        _favTypeFilter,
+        _favSearchQuery,
+        parentalState.map { it.isLocked }.distinctUntilChanged()
+    ) { type, query, hideAdult ->
+        Triple(type, query, hideAdult)
+    }.flatMapLatest { (type, query, hideAdult) ->
+        val norm = IptvApiService.normalize(query)
+        val pattern = if (norm.isBlank()) "" else "%${norm.replace(" ", "%")}%"
+        repository.favoriteDao.observeFavorites(hideAdult, type, pattern).map { list ->
+            FavoritesUiState(
+                selectedType = type,
+                searchQuery = query,
+                items = list
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FavoritesUiState())
+
+    fun setupParentalPin(
+        pin: String,
+        confirmPin: String,
+        question: String,
+        answer: String
+    ): Result<Unit> = parentalManager.setupPin(pin, confirmPin, question, answer, enableImmediately = true)
+
+    fun setParentalEnabled(enabled: Boolean, currentPin: String? = null): Result<Unit> =
+        parentalManager.setEnabled(enabled, currentPin)
+
+    fun changeParentalPin(currentPin: String, newPin: String, confirmNewPin: String): Result<Unit> =
+        parentalManager.changePin(currentPin, newPin, confirmNewPin)
+
+    fun resetParentalPinWithRecovery(answer: String, newPin: String, confirmNewPin: String): Result<Unit> =
+        parentalManager.resetPinWithRecovery(answer, newPin, confirmNewPin)
+
+    fun unlockParentalTemporarily(pin: String): Boolean = parentalManager.unlockTemporarily(pin)
+
+    fun lockParentalNow() = parentalManager.lockNow()
+
+    fun isItemAdultProtected(item: MediaItemEntity): Boolean {
+        if (!parentalState.value.isLocked) return false
+        return item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
+    }
+
+    fun contentGroupKey(item: MediaItemEntity): String {
+        return when {
+            item.type == MediaType.LIVE_CHANNEL && item.logicalChannelKey.isNotBlank() ->
+                "live_${item.logicalChannelKey}"
+            !item.tmdbId.isNullOrBlank() ->
+                item.tmdbId
+            else ->
+                "${item.normalizedTitle}_${item.type.name}"
+        }
+    }
+
+    fun toggleFavorite(item: MediaItemEntity) {
+        viewModelScope.launch {
+            val key = contentGroupKey(item)
+            val existing = repository.favoriteDao.getFavoriteByKey(key)
+            if (existing != null) {
+                repository.favoriteDao.deleteByKey(key)
+            } else {
+                val displayTitle = if (item.type == MediaType.LIVE_CHANNEL && item.logicalChannelName.isNotBlank()) {
+                    item.logicalChannelName
+                } else {
+                    item.title
+                }
+                val isAdult = item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
+                repository.favoriteDao.upsertFavorite(
+                    FavoriteEntity(
+                        contentGroupKey = key,
+                        representativeCompositeId = item.compositeId,
+                        title = displayTitle,
+                        normalizedTitle = ContentClassifier.normalize(displayTitle),
+                        type = item.type,
+                        category = item.category,
+                        posterUrl = item.posterUrl,
+                        isAdult = isAdult,
+                        logicalChannelKey = item.logicalChannelKey,
+                        addedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeFavorite(contentGroupKey: String) {
+        viewModelScope.launch {
+            repository.favoriteDao.deleteByKey(contentGroupKey)
+        }
+    }
+
+    fun setFavoriteTypeFilter(type: MediaType?) {
+        _favTypeFilter.value = type
+    }
+
+    fun setFavoriteSearchQuery(query: String) {
+        _favSearchQuery.value = query
+    }
+
+    suspend fun resolveFavoriteToMediaItem(fav: FavoriteEntity): MediaItemEntity? {
+        if (fav.type == MediaType.LIVE_CHANNEL && fav.logicalChannelKey.isNotBlank()) {
+            val best = repository.mediaDao.getBestRepresentativeForChannel(fav.logicalChannelKey)
+            if (best != null) return best
+        }
+        return repository.mediaDao.getItemByCompositeId(fav.representativeCompositeId)
+    }
+
+    fun migrateLegacyFavoritesIfNeeded(context: Context) {
+        viewModelScope.launch {
+            val prefs = context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("migrated_favs_to_room", false)) return@launch
+            val legacyIds = prefs.getStringSet("my_list", emptySet())?.toList().orEmpty()
+            if (legacyIds.isNotEmpty()) {
+                val items = repository.mediaDao.getItemsByIds(legacyIds)
+                items.forEach { toggleFavorite(it) }
+            }
+            prefs.edit().putBoolean("migrated_favs_to_room", true).apply()
+        }
+    }
+
+    fun observeChannelQualities(item: MediaItemEntity): Flow<List<ContentSourceUiModel>> {
+        if (item.type == MediaType.LIVE_CHANNEL && item.logicalChannelKey.isNotBlank()) {
+            return repository.mediaDao.observeChannelQualitySources(item.logicalChannelKey)
+        }
+        return observeCompatibleSources(item)
+    }
+
+    suspend fun resolveBestChannelSource(item: MediaItemEntity): ContentSourceUiModel {
+        if (item.type == MediaType.LIVE_CHANNEL && item.logicalChannelKey.isNotBlank()) {
+            val sources = repository.mediaDao.getChannelQualitySourcesSync(item.logicalChannelKey)
+            val best = sources.firstOrNull { it.isAvailable && it.connectionStatus == ConnectionStatus.ONLINE }
+                ?: sources.firstOrNull { it.isAvailable }
+                ?: sources.firstOrNull()
+            if (best != null) return best
+        }
+        return buildDirectSource(item)
+    }
 
     fun selectServerFilter(serverId: Long?) {
         _selectedServerId.value = serverId
@@ -180,22 +340,18 @@ class WebplayMainViewModel(
         _categoryPreviews.value = emptyMap()
     }
 
-    // Carrega apenas 15 itens sob demanda quando o carrossel da categoria aparece na tela
     fun loadCategoryPreviewIfNeeded(category: String, serverId: Long?, type: MediaType?) {
-        val key = "${category}_${serverId}_${type?.name}"
+        val hideAdult = parentalState.value.isLocked
+        val key = "${category}_${serverId}_${type?.name}_$hideAdult"
         if (_categoryPreviews.value.containsKey(key)) return
         viewModelScope.launch {
-            val items = repository.mediaDao.getCategoryPreview(category, serverId, type, 15)
-            // Mantém no máximo 25 categorias em cache de preview para economizar RAM
+            val items = repository.mediaDao.getCategoryPreview(category, serverId, type, hideAdult, 15)
             val current = _categoryPreviews.value
             val trimmed = if (current.size > 25) current.entries.drop(10).associate { it.key to it.value } else current
             _categoryPreviews.value = trimmed + (key to items)
         }
     }
 
-    // =========================================================================
-    // TELA COMPLETA DA CATEGORIA (VER TODOS) COM PAGINAÇÃO SQLITE DE 40 ITENS
-    // =========================================================================
     fun openCategoryFullScreen(categoryName: String, serverId: Long?, mediaType: MediaType?) {
         _categoryPageState.value = CategoryPageUiState(
             categoryName = categoryName,
@@ -230,6 +386,7 @@ class WebplayMainViewModel(
         if (st.isLoading) return
         if (!reset && !st.hasMore) return
 
+        val hideAdult = parentalState.value.isLocked
         val offset = if (reset) 0 else st.items.size
         _categoryPageState.value = st.copy(
             isLoading = true,
@@ -240,20 +397,20 @@ class WebplayMainViewModel(
             val normalized = IptvApiService.normalize(st.searchQuery)
             val pattern = if (normalized.isBlank()) "" else "%${normalized.replace(" ", "%")}%"
             val total = if (reset) {
-                repository.mediaDao.countCategoryItems(st.categoryName, st.serverId, st.mediaType, pattern)
+                repository.mediaDao.countCategoryItems(st.categoryName, st.serverId, st.mediaType, pattern, hideAdult)
             } else {
                 st.totalCount
             }
 
             val page = when (st.sortOrder) {
                 CategorySortOrder.ALPHA_ASC -> repository.mediaDao.getCategoryPageAsc(
-                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                    st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
                 )
                 CategorySortOrder.ALPHA_DESC -> repository.mediaDao.getCategoryPageDesc(
-                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                    st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
                 )
                 CategorySortOrder.RECENT -> repository.mediaDao.getCategoryPageRecent(
-                    st.categoryName, st.serverId, st.mediaType, pattern, pageSize, offset
+                    st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
                 )
             }
 
@@ -271,12 +428,18 @@ class WebplayMainViewModel(
     }
 
     suspend fun loadLiveChannelsPage(serverId: Long?, category: String?, offset: Int, limit: Int = 40): List<MediaItemEntity> {
-        return repository.mediaDao.getLiveChannelsPage(serverId, category, limit, offset)
+        val hideAdult = parentalState.value.isLocked
+        return repository.mediaDao.getLiveChannelsPage(serverId, category, hideAdult, limit, offset)
     }
 
     suspend fun loadItemsByIds(ids: List<String>): List<MediaItemEntity> {
         if (ids.isEmpty()) return emptyList()
-        return repository.mediaDao.getItemsByIds(ids)
+        val items = repository.mediaDao.getItemsByIds(ids)
+        return if (parentalState.value.isLocked) {
+            items.filterNot { isItemAdultProtected(it) }
+        } else {
+            items
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -358,7 +521,9 @@ class WebplayMainViewModel(
             serverName = srv?.customName ?: "Servidor #${item.serverId}",
             connectionStatus = srv?.connectionStatus ?: ConnectionStatus.ONLINE,
             isAvailable = item.isAvailable,
-            streamUrl = item.streamUrl
+            streamUrl = item.streamUrl,
+            qualityLabel = item.qualityLabel,
+            qualityRank = item.qualityRank
         )
     }
 
@@ -369,10 +534,6 @@ class WebplayMainViewModel(
             type = item.type,
             preferredServerId = item.serverId
         )
-    }
-
-    fun contentGroupKey(item: MediaItemEntity): String {
-        return item.tmdbId ?: "${item.normalizedTitle}_${item.type.name}"
     }
 
     fun observeHistory(item: MediaItemEntity): Flow<WatchHistoryEntity?> {
@@ -422,11 +583,28 @@ class WebplayMainViewModel(
             _categoryPreviews.value = emptyMap()
         }
     }
+
+    private data class HomeQueryParams(
+        val servers: List<ServerEntity>,
+        val serverId: Long?,
+        val mediaType: MediaType?,
+        val hideAdult: Boolean
+    )
+
+    private data class SearchQueryParams(
+        val query: String,
+        val serverId: Long?,
+        val mediaType: MediaType?,
+        val hideAdult: Boolean
+    )
 }
 
-class WebplayViewModelFactory(private val repository: SourceRepository) : ViewModelProvider.Factory {
+class WebplayViewModelFactory(
+    private val repository: SourceRepository,
+    private val parentalManager: ParentalControlManager
+) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return WebplayMainViewModel(repository) as T
+        return WebplayMainViewModel(repository, parentalManager) as T
     }
 }
