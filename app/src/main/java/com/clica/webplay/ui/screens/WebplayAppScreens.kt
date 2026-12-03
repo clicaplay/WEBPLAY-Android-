@@ -2791,7 +2791,7 @@ fun ContentSourcesScreen(
             title = { Text("Excluir Servidor", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    text = "Deseja realmente excluir o servidor "${srv.customName}"? Todos os canais, filmes e séries vinculados a ele serão removidos do catálogo.",
+                    text = "Deseja realmente excluir o servidor '${srv.customName}'? Todos os canais, filmes e séries vinculados a ele serão removidos do catálogo.",
                     color = TextSecondary
                 )
             },
