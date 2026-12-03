@@ -253,6 +253,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 onRefreshServer = viewModel::refreshServer,
                                 onToggleServer = viewModel::toggleServerActive,
                                 onAddServer = viewModel::addServer,
+                                onEditServer = viewModel::updateServer,
+                                onDeleteServer = viewModel::deleteServer,
                                 onBack = { currentSection = NavSection.HOME }
                             )
                         }
@@ -477,42 +479,35 @@ private fun TvSideNavigationRail(
 ) {
     Column(
         modifier = Modifier
-            .width(84.dp)
+            .width(80.dp)
             .fillMaxHeight()
             .background(Color(0xFF0B0B0E))
             .border(width = 1.dp, color = Color(0xFF18181F))
-            .padding(vertical = 18.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Image(
-                painter = painterResource(id = R.drawable.logo_clica),
-                contentDescription = "WEBPLAY",
-                modifier = Modifier.size(40.dp).clip(CircleShape)
-            )
-            Spacer(Modifier.height(10.dp))
-            TvRailItem(
-                icon = Icons.Default.Search,
-                label = "Buscar",
-                selected = false,
-                onClick = onOpenSearch
-            )
-            NavSection.entries.filter { it != NavSection.SETTINGS }.forEach { section ->
-                TvRailItem(
-                    icon = section.icon,
-                    label = section.label,
-                    selected = currentSection == section,
-                    onClick = { onSelectSection(section) }
-                )
-            }
-        }
-        TvRailItem(
-            icon = NavSection.SETTINGS.icon,
-            label = NavSection.SETTINGS.label,
-            selected = currentSection == NavSection.SETTINGS,
-            onClick = { onSelectSection(NavSection.SETTINGS) }
+        Image(
+            painter = painterResource(id = R.drawable.logo_clica),
+            contentDescription = "WEBPLAY",
+            modifier = Modifier.size(36.dp).clip(CircleShape)
         )
+        Spacer(Modifier.height(4.dp))
+        TvRailItem(
+            icon = Icons.Default.Search,
+            label = "Buscar",
+            selected = false,
+            onClick = onOpenSearch
+        )
+        NavSection.entries.forEach { section ->
+            TvRailItem(
+                icon = section.icon,
+                label = section.label,
+                selected = currentSection == section,
+                onClick = { onSelectSection(section) }
+            )
+        }
     }
 }
 
@@ -2598,9 +2593,13 @@ fun ContentSourcesScreen(
     onRefreshServer: (ServerEntity) -> Unit,
     onToggleServer: (ServerEntity, Boolean) -> Unit,
     onAddServer: (String, String, String, String) -> Unit,
+    onEditServer: (ServerEntity, String, String, String, String) -> Unit,
+    onDeleteServer: (ServerEntity) -> Unit,
     onBack: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var serverToEdit by remember { mutableStateOf<ServerEntity?>(null) }
+    var serverToDelete by remember { mutableStateOf<ServerEntity?>(null) }
     val errorMap by IptvApiService.errorMap.collectAsState()
 
     Scaffold(
@@ -2689,14 +2688,22 @@ fun ContentSourcesScreen(
                             val syncText = if (server.lastSyncTimestamp > 0L) {
                                 DateUtils.getRelativeTimeSpanString(server.lastSyncTimestamp).toString()
                             } else "Nunca"
-                            Text("Última sincronização: $syncText", color = TextSecondary, fontSize = 12.sp)
-                            FilledTonalButton(
-                                onClick = { onRefreshServer(server) },
-                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = BgGraphiteLight)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Atualizar", color = Color.White, fontSize = 12.sp)
+                            Text("Última sincronização: $syncText", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(onClick = { serverToEdit = server }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Editar servidor", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { serverToDelete = server }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Excluir servidor", tint = Color(0xFFFF5252), modifier = Modifier.size(20.dp))
+                                }
+                                FilledTonalButton(
+                                    onClick = { onRefreshServer(server) },
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = BgGraphiteLight)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Atualizar", color = Color.White, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -2736,6 +2743,69 @@ fun ContentSourcesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) { Text("Cancelar", color = TextSecondary) }
+            }
+        )
+    }
+
+    // Diálogo para Editar Servidor existente
+    serverToEdit?.let { srv ->
+        var name by remember(srv.id) { mutableStateOf(srv.customName) }
+        var host by remember(srv.id) { mutableStateOf(srv.hostUrl) }
+        var user by remember(srv.id) { mutableStateOf(srv.username) }
+        var pass by remember(srv.id) { mutableStateOf(srv.password) }
+
+        AlertDialog(
+            containerColor = BgGraphite,
+            onDismissRequest = { serverToEdit = null },
+            title = { Text("Editar Servidor IPTV", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") })
+                    OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("URL do Servidor (http://...)") })
+                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Usuário") })
+                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Senha") })
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    onClick = {
+                        if (name.isNotBlank() && host.isNotBlank()) {
+                            onEditServer(srv, name, host, user, pass)
+                            serverToEdit = null
+                        }
+                    }
+                ) { Text("Salvar e Sincronizar", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { serverToEdit = null }) { Text("Cancelar", color = TextSecondary) }
+            }
+        )
+    }
+
+    // Diálogo de confirmação para Excluir Servidor
+    serverToDelete?.let { srv ->
+        AlertDialog(
+            containerColor = BgGraphite,
+            onDismissRequest = { serverToDelete = null },
+            title = { Text("Excluir Servidor", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Deseja realmente excluir o servidor "${srv.customName}"? Todos os canais, filmes e séries vinculados a ele serão removidos do catálogo.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    onClick = {
+                        onDeleteServer(srv)
+                        serverToDelete = null
+                    }
+                ) { Text("Excluir", color = Color.White, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { serverToDelete = null }) { Text("Cancelar", color = TextSecondary) }
             }
         )
     }
