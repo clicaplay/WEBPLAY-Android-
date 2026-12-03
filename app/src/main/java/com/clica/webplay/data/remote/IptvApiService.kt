@@ -6,6 +6,7 @@ import com.clica.webplay.data.local.MediaItemEntity
 import com.clica.webplay.data.local.MediaType
 import com.clica.webplay.data.local.ServerEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,11 +23,24 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-data class SyncCatalogResult(
-    val items: List<MediaItemEntity>,
+data class SyncCatalogSummary(
     val moviesCount: Int,
     val seriesCount: Int,
     val channelsCount: Int
+)
+
+data class VodInfoResult(
+    val vodId: String,
+    val serverId: Long,
+    val title: String?,
+    val synopsis: String?,
+    val posterUrl: String?,
+    val backdropUrl: String?,
+    val releaseYear: String?,
+    val genre: String?,
+    val duration: String?,
+    val rating: String?,
+    val ageRating: String?
 )
 
 data class SeriesEpisodeItem(
@@ -73,7 +87,16 @@ class IptvApiService {
         }
     }
 
-    suspend fun fetchCatalog(server: ServerEntity): SyncCatalogResult = withContext(Dispatchers.IO) {
+    /**
+     * Sincroniza 100% do catálogo disponibilizado pelo servidor (sem limite artificial de 2.500 itens),
+     * processando em streaming (JsonReader) e gravando em blocos de 500 registros para manter baixo uso de RAM.
+     */
+    suspend fun syncCatalogInBatches(
+        server: ServerEntity,
+        onClearType: suspend (MediaType) -> Unit,
+        onBatch: suspend (List<MediaItemEntity>) -> Unit,
+        onProgress: (stage: String, channels: Int, movies: Int, series: Int) -> Unit
+    ): SyncCatalogSummary = withContext(Dispatchers.IO) {
         clearError(server.id)
         try {
             val cleanHost = resolveCleanHost(server.hostUrl)
@@ -81,7 +104,7 @@ class IptvApiService {
             val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
             val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
 
-            // 1. Valida autenticação
+            onProgress("Autenticando no servidor...", 0, 0, 0)
             val authText = fetchSmallText(baseUrl)
             val authObj = JSONObject(authText)
             val userInfo = authObj.optJSONObject("user_info")
@@ -95,16 +118,18 @@ class IptvApiService {
                 throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
             }
 
-            // 2. Busca mapas de categorias reais (get_live_categories, get_vod_categories, get_series_categories)
+            onProgress("Carregando categorias...", 0, 0, 0)
             val liveCategories = fetchCategoryMap("$baseUrl&action=get_live_categories")
             val vodCategories = fetchCategoryMap("$baseUrl&action=get_vod_categories")
             val seriesCategories = fetchCategoryMap("$baseUrl&action=get_series_categories")
 
-            val items = mutableListOf<MediaItemEntity>()
-            val maxPerCategory = 2500
+            var channelsCount = 0
+            var moviesCount = 0
+            var seriesCount = 0
 
-            // 3. Lê cada categoria em streaming
-            val channelsCount = streamCategory(
+            // 1. TV ao Vivo (100% dos registros em blocos)
+            onProgress("Sincronizando TV ao Vivo...", channelsCount, moviesCount, seriesCount)
+            channelsCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_live_streams",
                 serverId = server.id,
                 cleanHost = cleanHost,
@@ -112,11 +137,17 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.LIVE_CHANNEL,
                 categoryMap = liveCategories,
-                maxItems = maxPerCategory,
-                outList = items
+                onClearType = { onClearType(MediaType.LIVE_CHANNEL) },
+                onBatch = { batch ->
+                    onBatch(batch)
+                    channelsCount += batch.size
+                    onProgress("Sincronizando TV ao Vivo ($channelsCount)...", channelsCount, moviesCount, seriesCount)
+                }
             )
 
-            val moviesCount = streamCategory(
+            // 2. Filmes VOD (100% dos registros em blocos)
+            onProgress("Sincronizando Filmes...", channelsCount, moviesCount, seriesCount)
+            moviesCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_vod_streams",
                 serverId = server.id,
                 cleanHost = cleanHost,
@@ -124,11 +155,17 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.MOVIE,
                 categoryMap = vodCategories,
-                maxItems = maxPerCategory,
-                outList = items
+                onClearType = { onClearType(MediaType.MOVIE) },
+                onBatch = { batch ->
+                    onBatch(batch)
+                    moviesCount += batch.size
+                    onProgress("Sincronizando Filmes ($moviesCount)...", channelsCount, moviesCount, seriesCount)
+                }
             )
 
-            val seriesCount = streamCategory(
+            // 3. Séries (100% dos registros em blocos)
+            onProgress("Sincronizando Séries...", channelsCount, moviesCount, seriesCount)
+            seriesCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_series",
                 serverId = server.id,
                 cleanHost = cleanHost,
@@ -136,15 +173,20 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.SERIES,
                 categoryMap = seriesCategories,
-                maxItems = maxPerCategory,
-                outList = items
+                onClearType = { onClearType(MediaType.SERIES) },
+                onBatch = { batch ->
+                    onBatch(batch)
+                    seriesCount += batch.size
+                    onProgress("Sincronizando Séries ($seriesCount)...", channelsCount, moviesCount, seriesCount)
+                }
             )
 
-            if (items.isEmpty()) {
+            if (channelsCount == 0 && moviesCount == 0 && seriesCount == 0) {
                 throw IllegalStateException("Login Active, mas 0 itens retornados nas listas.")
             }
 
-            SyncCatalogResult(items, moviesCount, seriesCount, channelsCount)
+            onProgress("Concluído", channelsCount, moviesCount, seriesCount)
+            SyncCatalogSummary(moviesCount, seriesCount, channelsCount)
         } catch (e: Throwable) {
             val msg = e.message ?: e.javaClass.simpleName
             setError(server.id, msg)
@@ -153,8 +195,68 @@ class IptvApiService {
     }
 
     /**
-     * Consulta get_series_info na Xtream Codes API para o servidor de origem da série,
-     * interpretando temporadas e episódios mesmo quando diferentes servidores variam o formato JSON.
+     * Consulta get_vod_info na Xtream Codes API para exibir sinopse real, banner, ano, gênero, duração e nota.
+     */
+    suspend fun fetchVodInfo(server: ServerEntity, vodId: String): VodInfoResult = withContext(Dispatchers.IO) {
+        val cleanHost = resolveCleanHost(server.hostUrl)
+        val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
+        val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
+        val urlStr = "$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_vod_info&vod_id=${URLEncoder.encode(vodId.trim(), "UTF-8")}"
+
+        val rawJson = fetchSmallText(urlStr)
+        val root = JSONObject(rawJson)
+        val infoObj = root.optJSONObject("info")
+        val movieData = root.optJSONObject("movie_data")
+
+        val title = infoObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: movieData?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+
+        val synopsis = (infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: infoObj?.optString("description")?.takeIf { it.isNotBlank() && it != "null" })
+
+        val poster = sanitizeImageUrl(
+            infoObj?.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: infoObj?.optString("cover_big")?.takeIf { it.isNotBlank() && it != "null" },
+            cleanHost
+        )
+
+        var backdrop: String? = null
+        val backdropNode = infoObj?.opt("backdrop_path")
+        if (backdropNode is JSONArray && backdropNode.length() > 0) {
+            backdrop = sanitizeImageUrl(backdropNode.optString(0), cleanHost)
+        } else if (backdropNode is String && backdropNode.isNotBlank() && backdropNode != "null") {
+            backdrop = sanitizeImageUrl(backdropNode, cleanHost)
+        }
+
+        val rawDate = (infoObj?.optString("releasedate")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: infoObj?.optString("release_date")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: infoObj?.optString("year")?.takeIf { it.isNotBlank() && it != "null" })
+        val releaseYear = rawDate?.take(4)
+
+        val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
+        val duration = infoObj?.optString("duration")?.takeIf { it.isNotBlank() && it != "null" && it != "00:00:00" }
+        val rating = (infoObj?.optString("rating")?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
+            ?: infoObj?.optString("rating_5based")?.takeIf { it.isNotBlank() && it != "null" && it != "0" })
+        val ageRating = (infoObj?.optString("mpaa_rating")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: infoObj?.optString("age")?.takeIf { it.isNotBlank() && it != "null" })
+
+        VodInfoResult(
+            vodId = vodId,
+            serverId = server.id,
+            title = title,
+            synopsis = synopsis,
+            posterUrl = poster,
+            backdropUrl = backdrop ?: poster,
+            releaseYear = releaseYear,
+            genre = genre,
+            duration = duration,
+            rating = rating,
+            ageRating = ageRating
+        )
+    }
+
+    /**
+     * Consulta get_series_info na Xtream Codes API para o servidor de origem da série.
      */
     suspend fun fetchSeriesInfo(server: ServerEntity, seriesId: String): SeriesInfoResult = withContext(Dispatchers.IO) {
         val cleanHost = resolveCleanHost(server.hostUrl)
@@ -173,7 +275,6 @@ class IptvApiService {
             ?: infoObj?.optString("release_date")?.takeIf { it.isNotBlank() && it != "null" })
         val rating = infoObj?.optString("rating")?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
 
-        // Mapeia nomes personalizados de temporadas se vierem no array "seasons"
         val seasonNamesMap = mutableMapOf<Int, String>()
         val seasonsArr = root.optJSONArray("seasons")
         if (seasonsArr != null) {
@@ -251,7 +352,6 @@ class IptvApiService {
                 }
             }
             is JSONArray -> {
-                // Alguns painéis retornam episodes como array de arrays (índice = temporada)
                 for (idx in 0 until episodesNode.length()) {
                     val sub = episodesNode.opt(idx)
                     if (sub is JSONArray) {
@@ -283,50 +383,7 @@ class IptvApiService {
         )
     }
 
-    private fun fetchCategoryMap(urlStr: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        var conn: HttpURLConnection? = null
-        try {
-            conn = openWithFallbackUserAgents(urlStr)
-            if (conn.responseCode !in 200..299) return map
-            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
-                reader.isLenient = true
-                if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
-                reader.beginArray()
-                while (reader.hasNext()) {
-                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
-                        reader.skipValue()
-                        continue
-                    }
-                    var id = ""
-                    var name = ""
-                    reader.beginObject()
-                    while (reader.hasNext()) {
-                        val key = reader.nextName()
-                        if (reader.peek() == JsonToken.NULL) {
-                            reader.nextNull()
-                            continue
-                        }
-                        when (key) {
-                            "category_id" -> id = readAsString(reader)
-                            "category_name" -> name = readAsString(reader)
-                            else -> reader.skipValue()
-                        }
-                    }
-                    reader.endObject()
-                    if (id.isNotBlank() && name.isNotBlank()) {
-                        map[id] = name.trim()
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-        } finally {
-            conn?.disconnect()
-        }
-        return map
-    }
-
-    private fun streamCategory(
+    private suspend fun streamCategoryWithRetry(
         urlStr: String,
         serverId: Long,
         cleanHost: String,
@@ -334,11 +391,45 @@ class IptvApiService {
         encPass: String,
         type: MediaType,
         categoryMap: Map<String, String>,
-        maxItems: Int,
-        outList: MutableList<MediaItemEntity>
+        onClearType: suspend () -> Unit,
+        onBatch: suspend (List<MediaItemEntity>) -> Unit
     ): Int {
-        var count = 0
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            val count = streamCategoryBatched(
+                urlStr = urlStr,
+                serverId = serverId,
+                cleanHost = cleanHost,
+                encUser = encUser,
+                encPass = encPass,
+                type = type,
+                categoryMap = categoryMap,
+                onClearType = onClearType,
+                onBatch = onBatch
+            )
+            if (count > 0 || attempt >= 2) return count
+            delay(800)
+        }
+        return 0
+    }
+
+    private suspend fun streamCategoryBatched(
+        urlStr: String,
+        serverId: Long,
+        cleanHost: String,
+        encUser: String,
+        encPass: String,
+        type: MediaType,
+        categoryMap: Map<String, String>,
+        onClearType: suspend () -> Unit,
+        onBatch: suspend (List<MediaItemEntity>) -> Unit
+    ): Int {
+        var totalCount = 0
         var conn: HttpURLConnection? = null
+        val batchSize = 500
+        val batchBuffer = ArrayList<MediaItemEntity>(batchSize)
+
         try {
             conn = openWithFallbackUserAgents(urlStr)
             if (conn.responseCode !in 200..299) return 0
@@ -352,8 +443,10 @@ class IptvApiService {
             JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return 0
+                // Só limpa os registros antigos desse tipo após confirmar resposta válida do servidor
+                onClearType()
                 reader.beginArray()
-                while (reader.hasNext() && count < maxItems) {
+                while (reader.hasNext()) {
                     if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                         reader.skipValue()
                         continue
@@ -412,7 +505,7 @@ class IptvApiService {
                         MediaType.SERIES -> "ser"
                     }
 
-                    outList.add(
+                    batchBuffer.add(
                         MediaItemEntity(
                             compositeId = "${serverId}_${prefix}_$finalId",
                             serverId = serverId,
@@ -427,14 +520,70 @@ class IptvApiService {
                             isAvailable = true
                         )
                     )
-                    count++
+                    totalCount++
+
+                    if (batchBuffer.size >= batchSize) {
+                        onBatch(batchBuffer.toList())
+                        batchBuffer.clear()
+                    }
+                }
+                if (batchBuffer.isNotEmpty()) {
+                    onBatch(batchBuffer.toList())
+                    batchBuffer.clear()
+                }
+            }
+        } catch (_: Throwable) {
+            if (batchBuffer.isNotEmpty()) {
+                try { onBatch(batchBuffer.toList()) } catch (_: Throwable) {}
+                batchBuffer.clear()
+            }
+        } finally {
+            conn?.disconnect()
+        }
+        return totalCount
+    }
+
+    private fun fetchCategoryMap(urlStr: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openWithFallbackUserAgents(urlStr)
+            if (conn.responseCode !in 200..299) return map
+            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var id = ""
+                    var name = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val key = reader.nextName()
+                        if (reader.peek() == JsonToken.NULL) {
+                            reader.nextNull()
+                            continue
+                        }
+                        when (key) {
+                            "category_id" -> id = readAsString(reader)
+                            "category_name" -> name = readAsString(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        map[id] = name.trim()
+                    }
                 }
             }
         } catch (_: Throwable) {
         } finally {
             conn?.disconnect()
         }
-        return count
+        return map
     }
 
     private fun sanitizeImageUrl(rawUrl: String?, cleanHost: String): String? {
@@ -496,7 +645,7 @@ class IptvApiService {
         val url = URL(urlStr)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20000
-            readTimeout = 60000
+            readTimeout = 120000
             requestMethod = "GET"
             instanceFollowRedirects = false
             setRequestProperty("User-Agent", userAgent)
@@ -543,6 +692,7 @@ class IptvApiService {
         fun normalize(input: String): String {
             return Normalizer.normalize(input.lowercase().trim(), Normalizer.Form.NFD)
                 .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+                .replace("\\s+".toRegex(), " ")
         }
     }
 }
