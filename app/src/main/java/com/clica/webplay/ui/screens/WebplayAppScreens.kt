@@ -60,6 +60,7 @@ import coil.request.ImageRequest
 import com.clica.webplay.R
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 
@@ -94,6 +95,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
+    var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
 
     // Persistência leve local (SharedPreferences) para Minha Lista e Histórico recente sem alterar o banco Room
     val prefs = remember { context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE) }
@@ -121,6 +123,19 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         prefs.edit().putString("recent_history", updated.joinToString(",")).apply()
     }
 
+    // Reprodução automática ao clicar: Canais e Filmes abrem o player direto; Séries abrem Temporadas/Episódios
+    fun handleItemClick(item: MediaItemEntity) {
+        if (activePlayback != null) return // Evita abrir múltiplas reproduções simultâneas
+        if (item.type == MediaType.SERIES) {
+            selectedItem = item
+        } else {
+            recordRecentHistory(item.compositeId)
+            val directSource = viewModel.buildDirectSource(item)
+            activePlaybackTitle = item.title
+            activePlayback = Triple(item, directSource, 0L)
+        }
+    }
+
     // Sincroniza filtro de tipo do ViewModel conforme a aba selecionada
     LaunchedEffect(currentSection) {
         when (currentSection) {
@@ -137,26 +152,36 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val compatibleSources by viewModel.observeCompatibleSources(item).collectAsState(initial = emptyList())
             WebplayPlayerScreen(
                 mediaItem = item,
+                displayTitle = activePlaybackTitle ?: item.title,
                 initialSource = initialSource,
                 compatibleSources = compatibleSources,
                 startPositionMs = startMs,
                 onSaveProgress = { srvId, pos, dur -> viewModel.saveProgress(item, srvId, pos, dur) },
-                onClose = { activePlayback = null }
+                onClose = {
+                    activePlayback = null
+                    activePlaybackTitle = null
+                }
             )
         }
         selectedItem != null -> {
             val item = selectedItem!!
             val compatibleSources by viewModel.observeCompatibleSources(item).collectAsState(initial = emptyList())
             val history by viewModel.observeHistory(item).collectAsState(initial = null)
+            val seriesCache by viewModel.seriesInfoCache.collectAsState()
             MediaDetailsScreen(
                 mediaItem = item,
                 compatibleSources = compatibleSources,
                 watchHistory = history,
                 isInMyList = item.compositeId in myListIds,
+                seriesInfoCache = seriesCache,
+                onLoadSeriesInfo = { srvId, serId, force -> viewModel.loadSeriesInfo(srvId, serId, force) },
                 onToggleMyList = { toggleMyList(item.compositeId) },
-                onPlayFromSource = { source, resumeMs ->
-                    recordRecentHistory(item.compositeId)
-                    activePlayback = Triple(item, source, resumeMs)
+                onPlayFromSource = { source, resumeMs, customTitle ->
+                    if (activePlayback == null) {
+                        recordRecentHistory(item.compositeId)
+                        activePlaybackTitle = customTitle ?: item.title
+                        activePlayback = Triple(item, source, resumeMs)
+                    }
                 },
                 onBack = { selectedItem = null }
             )
@@ -191,7 +216,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 subtitle = "Filmes, séries e canais salvos para assistir depois",
                                 items = savedItems,
                                 emptyMessage = "Sua lista está vazia. Toque em '+ Minha Lista' em qualquer título para salvar.",
-                                onOpenItem = { selectedItem = it }
+                                onOpenItem = { handleItemClick(it) }
                             )
                         }
                         NavSection.HISTORY -> {
@@ -204,7 +229,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 subtitle = "Seus títulos reproduzidos recentemente",
                                 items = historyItems,
                                 emptyMessage = "Nenhum conteúdo assistido ainda.",
-                                onOpenItem = { selectedItem = it }
+                                onOpenItem = { handleItemClick(it) }
                             )
                         }
                         NavSection.LIVE_TV -> {
@@ -213,7 +238,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 selectedServerId = state.selectedServerId,
                                 channels = state.catalogItems.filter { it.type == MediaType.LIVE_CHANNEL },
                                 onSelectServer = viewModel::selectServerFilter,
-                                onOpenChannel = { selectedItem = it },
+                                onOpenChannel = { handleItemClick(it) },
                                 onOpenSearch = { showSearchOverlay = true }
                             )
                         }
@@ -231,12 +256,11 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 myListIds = myListIds,
                                 onSelectServer = viewModel::selectServerFilter,
                                 onToggleMyList = { toggleMyList(it) },
-                                onOpenItemDetails = { selectedItem = it },
+                                onOpenItemDetails = { handleItemClick(it) },
+                                onOpenInfo = { selectedItem = it },
                                 onOpenSearch = { showSearchOverlay = true },
                                 onOpenServers = { currentSection = NavSection.SERVERS },
-                                onQuickPlay = { item ->
-                                    selectedItem = item
-                                }
+                                onQuickPlay = { item -> handleItemClick(item) }
                             )
                         }
                     }
@@ -252,7 +276,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             onSelectServer = viewModel::selectServerFilter,
                             onOpenItem = {
                                 showSearchOverlay = false
-                                selectedItem = it
+                                handleItemClick(it)
                             },
                             onClose = {
                                 viewModel.updateSearchQuery("")
@@ -486,6 +510,7 @@ private fun StreamingHomeScreen(
     onSelectServer: (Long?) -> Unit,
     onToggleMyList: (String) -> Unit,
     onOpenItemDetails: (MediaItemEntity) -> Unit,
+    onOpenInfo: (MediaItemEntity) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenServers: () -> Unit,
     onQuickPlay: (MediaItemEntity) -> Unit
@@ -530,7 +555,7 @@ private fun StreamingHomeScreen(
                         isInMyList = featuredItem.compositeId in myListIds,
                         onPlay = { onQuickPlay(featuredItem) },
                         onToggleMyList = { onToggleMyList(featuredItem.compositeId) },
-                        onInfo = { onOpenItemDetails(featuredItem) }
+                        onInfo = { onOpenInfo(featuredItem) }
                     )
                 } else {
                     Box(
@@ -1449,8 +1474,10 @@ fun MediaDetailsScreen(
     compatibleSources: List<ContentSourceUiModel>,
     watchHistory: WatchHistoryEntity?,
     isInMyList: Boolean,
+    seriesInfoCache: Map<String, com.clica.webplay.ui.viewmodel.SeriesInfoUiState>,
+    onLoadSeriesInfo: (Long, String, Boolean) -> Unit,
     onToggleMyList: () -> Unit,
-    onPlayFromSource: (ContentSourceUiModel, Long) -> Unit,
+    onPlayFromSource: (ContentSourceUiModel, Long, String?) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1461,16 +1488,39 @@ fun MediaDetailsScreen(
         )
     }
 
+    val activeServerId = selectedSource?.serverId ?: mediaItem.serverId
+    val seriesKey = "${activeServerId}_${mediaItem.remoteStreamId}"
+    val seriesState = seriesInfoCache[seriesKey]
+
+    // Carrega temporadas e episódios automaticamente quando o item é uma SÉRIE
+    LaunchedEffect(mediaItem.compositeId, activeServerId) {
+        if (mediaItem.type == MediaType.SERIES) {
+            onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, false)
+        }
+    }
+
+    val seasons = seriesState?.data?.seasons.orEmpty()
+    var selectedSeasonNumber by remember(seriesKey, seasons) {
+        mutableStateOf(seasons.firstOrNull()?.seasonNumber)
+    }
+    LaunchedEffect(seasons) {
+        if (selectedSeasonNumber == null || seasons.none { it.seasonNumber == selectedSeasonNumber }) {
+            selectedSeasonNumber = seasons.firstOrNull()?.seasonNumber
+        }
+    }
+
+    val bannerUrl = seriesState?.data?.coverUrl ?: mediaItem.posterUrl
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BgDeepBlack)
             .verticalScroll(rememberScrollState())
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(340.dp).background(BgGraphite)) {
-            if (!mediaItem.posterUrl.isNullOrBlank()) {
+        Box(modifier = Modifier.fillMaxWidth().height(320.dp).background(BgGraphite)) {
+            if (!bannerUrl.isNullOrBlank()) {
                 SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(mediaItem.posterUrl).crossfade(true).build(),
+                    model = ImageRequest.Builder(context).data(bannerUrl).crossfade(true).build(),
                     contentDescription = mediaItem.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1512,44 +1562,176 @@ fun MediaDetailsScreen(
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text(mediaItem.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(4.dp))
-            Text("${mediaItem.type.label}  •  ${mediaItem.category}", color = AccentRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            val metaLine = buildList {
+                add(mediaItem.type.label)
+                add(mediaItem.category)
+                seriesState?.data?.releaseDate?.take(4)?.let { add(it) }
+                seriesState?.data?.rating?.let { add("★ $it") }
+            }.joinToString("  •  ")
+            Text(metaLine, color = AccentRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
-            Spacer(Modifier.height(18.dp))
+            // Sinopse da Série (quando retornada por get_series_info)
+            seriesState?.data?.synopsis?.let { plot ->
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = plot,
+                    color = Color(0xFFD0D0DA),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            }
 
-            val resumeMs = watchHistory?.positionMs ?: 0L
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs) } },
-                    enabled = selectedSource?.isAvailable == true,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.weight(1f).height(50.dp)
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR",
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+            Spacer(Modifier.height(16.dp))
+
+            // Para Filmes e Canais, exibe botão Assistir + Minha Lista. Para Séries, Minha Lista + seleção de episódios abaixo.
+            if (mediaItem.type != MediaType.SERIES) {
+                val resumeMs = watchHistory?.positionMs ?: 0L
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs, mediaItem.title) } },
+                        enabled = selectedSource?.isAvailable == true,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onToggleMyList,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.height(50.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                    }
                 }
-
+            } else {
                 OutlinedButton(
                     onClick = onToggleMyList,
                     border = BorderStroke(1.dp, BorderSubtle),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.height(50.dp)
+                    shape = RoundedCornerShape(8.dp)
                 ) {
                     Icon(
                         imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
                         contentDescription = null,
-                        tint = Color.White
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isInMyList) "NA MINHA LISTA" else "ADICIONAR À MINHA LISTA",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            // =================================================================
+            // TEMPORADAS E EPISÓDIOS REAIS (get_series_info)
+            // =================================================================
+            if (mediaItem.type == MediaType.SERIES) {
+                Spacer(Modifier.height(22.dp))
+                Text(
+                    text = "Temporadas e Episódios",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(Modifier.height(10.dp))
+
+                when {
+                    seriesState == null || seriesState.isLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 18.dp)
+                        ) {
+                            CircularProgressIndicator(color = AccentRed, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text("Carregando temporadas e episódios...", color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                    seriesState.errorMessage != null -> {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = BgGraphite),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = seriesState.errorMessage,
+                                    color = Color(0xFFFF8A80),
+                                    fontSize = 13.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(onClick = { onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, true) }) {
+                                    Text("Tentar novamente", color = AccentRed, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    seasons.isEmpty() -> {
+                        Text(
+                            text = "Nenhuma temporada ou episódio disponível neste servidor.",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                    }
+                    else -> {
+                        // Seletor horizontal de temporadas
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(seasons, key = { it.seasonNumber }) { season ->
+                                PremiumFilterPill(
+                                    text = season.name,
+                                    selected = season.seasonNumber == selectedSeasonNumber,
+                                    onClick = { selectedSeasonNumber = season.seasonNumber }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        val activeSeason = seasons.find { it.seasonNumber == selectedSeasonNumber } ?: seasons.first()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            activeSeason.episodes.forEach { episode ->
+                                EpisodeRowCard(
+                                    episode = episode,
+                                    fallbackCover = bannerUrl,
+                                    onClick = {
+                                        val baseSource = selectedSource ?: ContentSourceUiModel(
+                                            compositeId = mediaItem.compositeId,
+                                            serverId = mediaItem.serverId,
+                                            serverName = "Servidor #${mediaItem.serverId}",
+                                            connectionStatus = ConnectionStatus.ONLINE,
+                                            isAvailable = true,
+                                            streamUrl = episode.streamUrl
+                                        )
+                                        val episodeSource = baseSource.copy(streamUrl = episode.streamUrl)
+                                        val epLabel = "${mediaItem.title} • T${episode.seasonNumber}E${episode.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(episodeSource, 0L, epLabel)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
 
             // Identificação da Origem (Sem credenciais)
             selectedSource?.let { src ->
@@ -1577,7 +1759,7 @@ fun MediaDetailsScreen(
             }
 
             if (compatibleSources.size > 1) {
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(20.dp))
                 Text(
                     text = "Outras Fontes Compatíveis (${compatibleSources.size} servidores)",
                     color = Color.White,
@@ -1618,6 +1800,83 @@ fun MediaDetailsScreen(
                 }
             }
             Spacer(Modifier.height(32.dp))
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRowCard(
+    episode: SeriesEpisodeItem,
+    fallbackCover: String?,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isFocused) BgGraphiteLight else BgGraphite,
+        border = BorderStroke(if (isFocused) 2.dp else 1.dp, if (isFocused) AccentRed else BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(116.dp)
+                    .height(68.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BgGraphiteLight),
+                contentAlignment = Alignment.Center
+            ) {
+                val thumb = episode.thumbnailUrl ?: fallbackCover
+                if (!thumb.isNullOrBlank()) {
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context).data(thumb).crossfade(true).build(),
+                        contentDescription = episode.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        error = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = AccentRed) }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        .border(1.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Reproduzir", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Episódio ${episode.episodeNumber.toString().padStart(2, '0')}",
+                    color = AccentRed,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = episode.title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!episode.duration.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(text = episode.duration, color = TextSecondary, fontSize = 11.sp)
+                }
+            }
         }
     }
 }
@@ -1791,6 +2050,7 @@ private data class SubtitleTrackOption(
 @Composable
 fun WebplayPlayerScreen(
     mediaItem: MediaItemEntity,
+    displayTitle: String,
     initialSource: ContentSourceUiModel,
     compatibleSources: List<ContentSourceUiModel>,
     startPositionMs: Long,
@@ -1804,6 +2064,9 @@ fun WebplayPlayerScreen(
 
     var currentSource by remember { mutableStateOf(initialSource) }
     var playbackError by remember { mutableStateOf(false) }
+    var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var retryToken by remember { mutableIntStateOf(0) }
     var lastPositionMs by remember { mutableLongStateOf(startPositionMs) }
     var showSubtitlesDialog by remember { mutableStateOf(false) }
     var subtitleOptions by remember { mutableStateOf<List<SubtitleTrackOption>>(emptyList()) }
@@ -1830,7 +2093,7 @@ fun WebplayPlayerScreen(
         }
     }
 
-    val exoPlayer = remember(currentSource) {
+    val exoPlayer = remember(currentSource, retryToken) {
         ExoPlayer.Builder(context).build().apply {
             trackSelectionParameters = trackSelectionParameters
                 .buildUpon()
@@ -1845,8 +2108,14 @@ fun WebplayPlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+            }
+
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+                playbackErrorMessage = error.localizedMessage ?: "Erro de conexão ou stream indisponível."
                 playbackError = true
             }
 
@@ -1904,6 +2173,13 @@ fun WebplayPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        if (isBuffering && !playbackError) {
+            CircularProgressIndicator(
+                color = AccentRed,
+                modifier = Modifier.align(Alignment.Center).size(46.dp)
+            )
+        }
+
         // Barra Superior Minimalista do Player
         Row(
             modifier = Modifier
@@ -1921,7 +2197,7 @@ fun WebplayPlayerScreen(
                 }
                 Column {
                     Text(
-                        text = mediaItem.title,
+                        text = displayTitle,
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -2020,11 +2296,25 @@ fun WebplayPlayerScreen(
                 onDismissRequest = { playbackError = false },
                 title = { Text("Falha na fonte: ${currentSource.serverName}", color = Color.White) },
                 text = {
-                    if (alternatives.isEmpty()) {
-                        Text("Não há outras fontes compatíveis disponíveis para este conteúdo.", color = TextSecondary)
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Deseja tentar reproduzir este mesmo título por outra fonte?", color = Color.White)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = playbackErrorMessage ?: "Não foi possível reproduzir este conteúdo.",
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            onClick = {
+                                playbackError = false
+                                isBuffering = true
+                                retryToken++
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Tentar Novamente", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        if (alternatives.isNotEmpty()) {
+                            Text("Ou escolha outra fonte compatível:", color = Color.White, fontSize = 13.sp)
                             alternatives.forEach { alt ->
                                 Button(
                                     colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
