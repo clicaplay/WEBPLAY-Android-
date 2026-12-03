@@ -397,12 +397,21 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 }
             }
 
+            val navigateToSection: (NavSection) -> Unit = { target ->
+                if (showSearchOverlay) {
+                    viewModel.clearSearch()
+                    showSearchOverlay = false
+                }
+                activeCategoryName = null
+                currentSection = target
+            }
+
             if (isTvOrLargeScreen) {
                 // Layout Android TV / Tablet: Menu Lateral Elegante com Foco
                 Row(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
                     TvSideNavigationRail(
                         currentSection = currentSection,
-                        onSelectSection = { currentSection = it },
+                        onSelectSection = navigateToSection,
                         onOpenSearch = { showSearchOverlay = true }
                     )
                     mainContent(Modifier.weight(1f).fillMaxHeight())
@@ -414,7 +423,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                     bottomBar = {
                         MobileBottomNavBar(
                             currentSection = currentSection,
-                            onSelectSection = { currentSection = it }
+                            onSelectSection = navigateToSection
                         )
                     }
                 ) { padding ->
