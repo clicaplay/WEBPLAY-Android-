@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.repository.SourceRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -18,14 +19,26 @@ data class WebplayUiState(
     val catalogItems: List<MediaItemEntity> = emptyList()
 )
 
+data class SeriesInfoUiState(
+    val isLoading: Boolean = false,
+    val data: SeriesInfoResult? = null,
+    val errorMessage: String? = null
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class WebplayMainViewModel(
     private val repository: SourceRepository
 ) : ViewModel() {
 
+    private val apiService = IptvApiService()
+
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
     private val _searchQuery = MutableStateFlow("")
+
+    // Cache em memória por "${serverId}_${seriesId}" para evitar chamadas repetidas à API
+    private val _seriesInfoCache = MutableStateFlow<Map<String, SeriesInfoUiState>>(emptyMap())
+    val seriesInfoCache: StateFlow<Map<String, SeriesInfoUiState>> = _seriesInfoCache.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -74,6 +87,62 @@ class WebplayMainViewModel(
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+    }
+
+    fun seriesCacheKey(serverId: Long, seriesId: String): String = "${serverId}_${seriesId}"
+
+    /**
+     * Carrega temporadas e episódios da série usando exclusivamente as credenciais
+     * do servidor de origem selecionado, respeitando o cache em memória.
+     */
+    fun loadSeriesInfo(serverId: Long, seriesId: String, forceRefresh: Boolean = false) {
+        val key = seriesCacheKey(serverId, seriesId)
+        val current = _seriesInfoCache.value[key]
+        if (!forceRefresh && (current?.isLoading == true || current?.data != null)) {
+            return
+        }
+
+        val server = uiState.value.servers.find { it.id == serverId }
+        if (server == null) {
+            _seriesInfoCache.value = _seriesInfoCache.value + (
+                key to SeriesInfoUiState(errorMessage = "Servidor de origem não encontrado.")
+            )
+            return
+        }
+
+        _seriesInfoCache.value = _seriesInfoCache.value + (key to SeriesInfoUiState(isLoading = true))
+
+        viewModelScope.launch {
+            try {
+                val result = apiService.fetchSeriesInfo(server, seriesId)
+                _seriesInfoCache.value = _seriesInfoCache.value + (
+                    key to SeriesInfoUiState(isLoading = false, data = result, errorMessage = null)
+                )
+            } catch (e: Throwable) {
+                _seriesInfoCache.value = _seriesInfoCache.value + (
+                    key to SeriesInfoUiState(
+                        isLoading = false,
+                        data = null,
+                        errorMessage = e.message ?: "Não foi possível carregar as temporadas desta série."
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Monta a fonte de reprodução imediata preservando o servidor de origem do item.
+     */
+    fun buildDirectSource(item: MediaItemEntity): ContentSourceUiModel {
+        val srv = uiState.value.servers.find { it.id == item.serverId }
+        return ContentSourceUiModel(
+            compositeId = item.compositeId,
+            serverId = item.serverId,
+            serverName = srv?.customName ?: "Servidor #${item.serverId}",
+            connectionStatus = srv?.connectionStatus ?: ConnectionStatus.ONLINE,
+            isAvailable = item.isAvailable,
+            streamUrl = item.streamUrl
+        )
     }
 
     fun observeCompatibleSources(item: MediaItemEntity): Flow<List<ContentSourceUiModel>> {
