@@ -2,8 +2,21 @@ package com.clica.webplay.data.repository
 
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+
+data class SyncProgressState(
+    val isSyncing: Boolean = false,
+    val stage: String = "Aguardando",
+    val channelsReceived: Int = 0,
+    val moviesReceived: Int = 0,
+    val seriesReceived: Int = 0,
+    val storedCount: Int = 0,
+    val errorMessage: String? = null
+)
 
 class SourceRepository(
     val serverDao: ServerDao,
@@ -11,6 +24,13 @@ class SourceRepository(
     val watchHistoryDao: WatchHistoryDao,
     private val apiService: IptvApiService = IptvApiService()
 ) {
+    private val _syncProgressMap = MutableStateFlow<Map<Long, SyncProgressState>>(emptyMap())
+    val syncProgressMap: StateFlow<Map<Long, SyncProgressState>> = _syncProgressMap.asStateFlow()
+
+    private fun updateProgress(serverId: Long, state: SyncProgressState) {
+        _syncProgressMap.value = _syncProgressMap.value + (serverId to state)
+    }
+
     suspend fun syncAllActiveServers() = supervisorScope {
         val activeServers = serverDao.getActiveServersSync()
         activeServers.forEach { server ->
@@ -20,19 +40,68 @@ class SourceRepository(
 
     suspend fun syncSingleServer(server: ServerEntity) {
         serverDao.updateStatus(server.id, ConnectionStatus.SYNCING)
+        updateProgress(
+            server.id,
+            SyncProgressState(isSyncing = true, stage = "Conectando...")
+        )
         try {
-            val result = apiService.fetchCatalog(server)
-            mediaDao.replaceServerMedia(server.id, result.items)
+            val summary = apiService.syncCatalogInBatches(
+                server = server,
+                onClearType = { type ->
+                    mediaDao.deleteByServerAndType(server.id, type)
+                },
+                onBatch = { batch ->
+                    mediaDao.insertAll(batch)
+                },
+                onProgress = { stage, ch, mv, sr ->
+                    updateProgress(
+                        server.id,
+                        SyncProgressState(
+                            isSyncing = true,
+                            stage = stage,
+                            channelsReceived = ch,
+                            moviesReceived = mv,
+                            seriesReceived = sr,
+                            storedCount = ch + mv + sr,
+                            errorMessage = null
+                        )
+                    )
+                }
+            )
+
+            val stored = mediaDao.countByServer(server.id)
             serverDao.updateSyncSuccess(
                 serverId = server.id,
                 status = ConnectionStatus.ONLINE,
                 timestamp = System.currentTimeMillis(),
-                movies = result.moviesCount,
-                series = result.seriesCount,
-                channels = result.channelsCount
+                movies = summary.moviesCount,
+                series = summary.seriesCount,
+                channels = summary.channelsCount
             )
-        } catch (e: Exception) {
+            updateProgress(
+                server.id,
+                SyncProgressState(
+                    isSyncing = false,
+                    stage = "Sincronizado",
+                    channelsReceived = summary.channelsCount,
+                    moviesReceived = summary.moviesCount,
+                    seriesReceived = summary.seriesCount,
+                    storedCount = stored,
+                    errorMessage = null
+                )
+            )
+        } catch (e: Throwable) {
             serverDao.updateStatus(server.id, ConnectionStatus.ERROR)
+            val stored = try { mediaDao.countByServer(server.id) } catch (_: Throwable) { 0 }
+            updateProgress(
+                server.id,
+                SyncProgressState(
+                    isSyncing = false,
+                    stage = "Erro na sincronização",
+                    storedCount = stored,
+                    errorMessage = e.message ?: "Falha de conexão"
+                )
+            )
         }
     }
 
@@ -56,7 +125,6 @@ class SourceRepository(
         )
     }
 
-    // Popula servidores de exemplo na primeira abertura para teste imediato da UI
     suspend fun seedDemoDataIfEmpty() {
         if (serverDao.getServerCount() > 0) return
 
@@ -83,7 +151,7 @@ class SourceRepository(
                 isActive = true,
                 connectionStatus = ConnectionStatus.ONLINE,
                 lastSyncTimestamp = System.currentTimeMillis() - 3600_000L,
-                moviesCount = 2,
+                moviesCount = 1,
                 seriesCount = 1,
                 channelsCount = 0
             )
@@ -95,7 +163,7 @@ class SourceRepository(
                 serverId = s1,
                 remoteStreamId = "101",
                 title = "Interestelar (4K)",
-                normalizedTitle = "interestelar",
+                normalizedTitle = "interestelar (4k)",
                 tmdbId = "157336",
                 type = MediaType.MOVIE,
                 category = "Ficção Científica",
@@ -107,8 +175,8 @@ class SourceRepository(
                 serverId = s2,
                 remoteStreamId = "505",
                 title = "Interestelar (Dublado)",
-                normalizedTitle = "interestelar",
-                tmdbId = "157336", // Mesmo tmdbId: agrupa como fonte alternativa!
+                normalizedTitle = "interestelar (dublado)",
+                tmdbId = "157336",
                 type = MediaType.MOVIE,
                 category = "Ficção Científica",
                 posterUrl = null,
