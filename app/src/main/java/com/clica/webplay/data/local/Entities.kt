@@ -43,7 +43,9 @@ data class ServerEntity(
         Index("normalizedTitle"),
         Index("tmdbId"),
         Index("category"),
-        Index("type")
+        Index("type"),
+        Index("isAdult"),
+        Index("logicalChannelKey")
     ]
 )
 data class MediaItemEntity(
@@ -57,7 +59,12 @@ data class MediaItemEntity(
     val category: String,
     val posterUrl: String?,
     val streamUrl: String,
-    val isAvailable: Boolean = true
+    val isAvailable: Boolean = true,
+    val isAdult: Boolean = false,
+    val logicalChannelKey: String = "",
+    val logicalChannelName: String = "",
+    val qualityLabel: String = "",
+    val qualityRank: Int = 0
 )
 
 @Entity(tableName = "watch_history")
@@ -69,13 +76,35 @@ data class WatchHistoryEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "favorites",
+    indices = [
+        Index("type"),
+        Index("isAdult")
+    ]
+)
+data class FavoriteEntity(
+    @PrimaryKey val contentGroupKey: String,
+    val representativeCompositeId: String,
+    val title: String,
+    val normalizedTitle: String,
+    val type: MediaType,
+    val category: String,
+    val posterUrl: String?,
+    val isAdult: Boolean = false,
+    val logicalChannelKey: String = "",
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 data class ContentSourceUiModel(
     val compositeId: String,
     val serverId: Long,
     val serverName: String,
     val connectionStatus: ConnectionStatus,
     val isAvailable: Boolean,
-    val streamUrl: String
+    val streamUrl: String,
+    val qualityLabel: String = "",
+    val qualityRank: Int = 0
 )
 
 data class CategoryCountItem(

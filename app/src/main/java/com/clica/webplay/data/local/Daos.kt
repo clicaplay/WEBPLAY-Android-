@@ -43,52 +43,90 @@ interface ServerDao {
 }
 
 @Dao
+interface FavoriteDao {
+    @Query("""
+        SELECT * FROM favorites
+        WHERE (:hideAdult = 0 OR isAdult = 0)
+          AND (:type IS NULL OR type = :type)
+          AND (:searchPattern = '' OR normalizedTitle LIKE :searchPattern OR LOWER(category) LIKE :searchPattern)
+        ORDER BY addedAt DESC
+    """)
+    fun observeFavorites(
+        hideAdult: Boolean,
+        type: MediaType?,
+        searchPattern: String
+    ): Flow<List<FavoriteEntity>>
+
+    @Query("SELECT contentGroupKey FROM favorites")
+    fun observeAllFavoriteKeys(): Flow<List<String>>
+
+    @Query("SELECT * FROM favorites WHERE contentGroupKey = :key LIMIT 1")
+    suspend fun getFavoriteByKey(key: String): FavoriteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavorite(favorite: FavoriteEntity)
+
+    @Query("DELETE FROM favorites WHERE contentGroupKey = :key")
+    suspend fun deleteByKey(key: String)
+}
+
+@Dao
 interface MediaDao {
-    // Contagem total leve (sem carregar objetos em memória)
     @Query("""
         SELECT COUNT(*) FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
     """)
-    fun observeTotalCount(selectedServerId: Long?, type: MediaType?): Flow<Int>
+    fun observeTotalCount(selectedServerId: Long?, type: MediaType?, hideAdult: Boolean): Flow<Int>
 
-    // Lista de categorias com contagem real direto do SQLite (zero consumo excessivo de RAM)
     @Query("""
-        SELECT m.category AS category, COUNT(DISTINCT COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)) AS itemCount
+        SELECT m.category AS category,
+               COUNT(DISTINCT CASE
+                   WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+                   ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+               END) AS itemCount
         FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
         GROUP BY m.category
         ORDER BY m.category ASC
     """)
-    fun observeCategoryCounts(selectedServerId: Long?, type: MediaType?): Flow<List<CategoryCountItem>>
+    fun observeCategoryCounts(selectedServerId: Long?, type: MediaType?, hideAdult: Boolean): Flow<List<CategoryCountItem>>
 
-    // Destaques leves para a Home (apenas os primeiros N itens, sem carregar o catálogo todo)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY m.rowid DESC
         LIMIT :limit
     """)
-    fun observeRecentItems(selectedServerId: Long?, type: MediaType?, limit: Int): Flow<List<MediaItemEntity>>
+    fun observeRecentItems(selectedServerId: Long?, type: MediaType?, limit: Int, hideAdult: Boolean): Flow<List<MediaItemEntity>>
 
-    // Preview sob demanda de cada categoria (carrega apenas 15 itens por carrossel)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY m.title ASC
         LIMIT :limit
     """)
@@ -96,19 +134,23 @@ interface MediaDao {
         category: String,
         selectedServerId: Long?,
         type: MediaType?,
+        hideAdult: Boolean,
         limit: Int = 15
     ): List<MediaItemEntity>
 
-    // Paginação real no SQLite para a tela VER TODOS (40 itens por página, A-Z)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
           AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY m.title ASC
         LIMIT :limit OFFSET :offset
     """)
@@ -117,20 +159,24 @@ interface MediaDao {
         selectedServerId: Long?,
         type: MediaType?,
         searchPattern: String,
+        hideAdult: Boolean,
         limit: Int,
         offset: Int
     ): List<MediaItemEntity>
 
-    // Paginação real no SQLite para a tela VER TODOS (40 itens por página, Z-A)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
           AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY m.title DESC
         LIMIT :limit OFFSET :offset
     """)
@@ -139,20 +185,24 @@ interface MediaDao {
         selectedServerId: Long?,
         type: MediaType?,
         searchPattern: String,
+        hideAdult: Boolean,
         limit: Int,
         offset: Int
     ): List<MediaItemEntity>
 
-    // Paginação real no SQLite para a tela VER TODOS (Mais recentes / ordem de inclusão)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
           AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY m.rowid DESC
         LIMIT :limit OFFSET :offset
     """)
@@ -161,16 +211,20 @@ interface MediaDao {
         selectedServerId: Long?,
         type: MediaType?,
         searchPattern: String,
+        hideAdult: Boolean,
         limit: Int,
         offset: Int
     ): List<MediaItemEntity>
 
-    // Contagem exata da categoria com filtro de busca e servidor
     @Query("""
-        SELECT COUNT(DISTINCT COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type))
+        SELECT COUNT(DISTINCT CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END)
         FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
@@ -180,35 +234,86 @@ interface MediaDao {
         category: String,
         selectedServerId: Long?,
         type: MediaType?,
-        searchPattern: String
+        searchPattern: String,
+        hideAdult: Boolean
     ): Int
 
-    // Busca itens específicos por lista de IDs (usado por Minha Lista e Histórico sem carregar todo o banco)
     @Query("SELECT * FROM media_items WHERE compositeId IN (:ids)")
     suspend fun getItemsByIds(ids: List<String>): List<MediaItemEntity>
 
-    // Canais paginados para TV ao Vivo
+    @Query("SELECT * FROM media_items WHERE compositeId = :compositeId LIMIT 1")
+    suspend fun getItemByCompositeId(compositeId: String): MediaItemEntity?
+
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
           AND m.type = 'LIVE_CHANNEL'
+          AND m.logicalChannelKey = :logicalKey
+        ORDER BY m.isAvailable DESC,
+                 CASE WHEN s.connectionStatus = 'ONLINE' THEN 0 ELSE 1 END,
+                 m.qualityRank DESC
+        LIMIT 1
+    """)
+    suspend fun getBestRepresentativeForChannel(logicalKey: String): MediaItemEntity?
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = 'LIVE_CHANNEL'
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:category IS NULL OR m.category = :category)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-        ORDER BY m.title ASC
+        GROUP BY CASE WHEN m.logicalChannelKey != '' THEN m.logicalChannelKey ELSE m.normalizedTitle END
+        HAVING m.qualityRank = MAX(m.qualityRank)
+        ORDER BY CASE WHEN m.logicalChannelName != '' THEN m.logicalChannelName ELSE m.title END ASC
         LIMIT :limit OFFSET :offset
     """)
     suspend fun getLiveChannelsPage(
         selectedServerId: Long?,
         category: String?,
+        hideAdult: Boolean,
         limit: Int,
         offset: Int
     ): List<MediaItemEntity>
 
     @Query("""
         SELECT m.compositeId, m.serverId, s.customName AS serverName,
-               s.connectionStatus, m.isAvailable, m.streamUrl
+               s.connectionStatus, m.isAvailable, m.streamUrl,
+               m.qualityLabel, m.qualityRank
+        FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = 'LIVE_CHANNEL'
+          AND m.logicalChannelKey = :logicalChannelKey
+        ORDER BY m.isAvailable DESC,
+                 CASE WHEN s.connectionStatus = 'ONLINE' THEN 0 ELSE 1 END,
+                 m.qualityRank DESC,
+                 s.id ASC
+    """)
+    fun observeChannelQualitySources(logicalChannelKey: String): Flow<List<ContentSourceUiModel>>
+
+    @Query("""
+        SELECT m.compositeId, m.serverId, s.customName AS serverName,
+               s.connectionStatus, m.isAvailable, m.streamUrl,
+               m.qualityLabel, m.qualityRank
+        FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = 'LIVE_CHANNEL'
+          AND m.logicalChannelKey = :logicalChannelKey
+        ORDER BY m.isAvailable DESC,
+                 CASE WHEN s.connectionStatus = 'ONLINE' THEN 0 ELSE 1 END,
+                 m.qualityRank DESC,
+                 s.id ASC
+    """)
+    suspend fun getChannelQualitySourcesSync(logicalChannelKey: String): List<ContentSourceUiModel>
+
+    @Query("""
+        SELECT m.compositeId, m.serverId, s.customName AS serverName,
+               s.connectionStatus, m.isAvailable, m.streamUrl,
+               m.qualityLabel, m.qualityRank
         FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
@@ -223,15 +328,20 @@ interface MediaDao {
         preferredServerId: Long?
     ): Flow<List<ContentSourceUiModel>>
 
-    // Busca Global em 100% do banco sincronizado (com limite de exibição de 150 resultados mais relevantes para proteger a RAM)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:serverId IS NULL OR m.serverId = :serverId)
           AND (:type IS NULL OR m.type = :type)
-          AND (m.normalizedTitle LIKE :likePattern OR LOWER(m.category) LIKE :likePattern)
-        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+          AND (m.normalizedTitle LIKE :likePattern
+               OR LOWER(m.logicalChannelName) LIKE :likePattern
+               OR LOWER(m.category) LIKE :likePattern)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
         ORDER BY
           CASE WHEN m.normalizedTitle LIKE :startsWithPattern THEN 0 ELSE 1 END,
           m.title ASC
@@ -241,8 +351,15 @@ interface MediaDao {
         likePattern: String,
         startsWithPattern: String,
         type: MediaType?,
-        serverId: Long?
+        serverId: Long?,
+        hideAdult: Boolean
     ): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE type = 'LIVE_CHANNEL' AND logicalChannelKey = '' LIMIT :limit")
+    suspend fun getUnclassifiedLiveChannels(limit: Int = 500): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE isAdult = 0 LIMIT :limit OFFSET :offset")
+    suspend fun getMediaPageForAdultScan(limit: Int, offset: Int): List<MediaItemEntity>
 
     @Query("DELETE FROM media_items WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: Long)
