@@ -38,7 +38,13 @@ data class ServerEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("serverId"), Index("normalizedTitle"), Index("tmdbId")]
+    indices = [
+        Index("serverId"),
+        Index("normalizedTitle"),
+        Index("tmdbId"),
+        Index("category"),
+        Index("type")
+    ]
 )
 data class MediaItemEntity(
     @PrimaryKey val compositeId: String,
@@ -70,4 +76,9 @@ data class ContentSourceUiModel(
     val connectionStatus: ConnectionStatus,
     val isAvailable: Boolean,
     val streamUrl: String
+)
+
+data class CategoryCountItem(
+    val category: String,
+    val itemCount: Int
 )

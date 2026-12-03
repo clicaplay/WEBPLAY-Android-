@@ -2,6 +2,8 @@ package com.clica.webplay.data.local
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 class Converters {
     @TypeConverter
@@ -19,7 +21,7 @@ class Converters {
 
 @Database(
     entities = [ServerEntity::class, MediaItemEntity::class, WatchHistoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -32,13 +34,23 @@ abstract class WebplayDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: WebplayDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_category ON media_items(category)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_type ON media_items(type)")
+            }
+        }
+
         fun getInstance(context: Context): WebplayDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     WebplayDatabase::class.java,
                     "webplay_sources.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

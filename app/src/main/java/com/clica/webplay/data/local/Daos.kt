@@ -44,6 +44,30 @@ interface ServerDao {
 
 @Dao
 interface MediaDao {
+    // Contagem total leve (sem carregar objetos em memória)
+    @Query("""
+        SELECT COUNT(*) FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+    """)
+    fun observeTotalCount(selectedServerId: Long?, type: MediaType?): Flow<Int>
+
+    // Lista de categorias com contagem real direto do SQLite (zero consumo excessivo de RAM)
+    @Query("""
+        SELECT m.category AS category, COUNT(DISTINCT COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)) AS itemCount
+        FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+        GROUP BY m.category
+        ORDER BY m.category ASC
+    """)
+    fun observeCategoryCounts(selectedServerId: Long?, type: MediaType?): Flow<List<CategoryCountItem>>
+
+    // Destaques leves para a Home (apenas os primeiros N itens, sem carregar o catálogo todo)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
@@ -51,12 +75,136 @@ interface MediaDao {
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
         GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-        ORDER BY m.title ASC
+        ORDER BY m.rowid DESC
+        LIMIT :limit
     """)
-    fun getUnifiedCatalog(
+    fun observeRecentItems(selectedServerId: Long?, type: MediaType?, limit: Int): Flow<List<MediaItemEntity>>
+
+    // Preview sob demanda de cada categoria (carrega apenas 15 itens por carrossel)
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        ORDER BY m.title ASC
+        LIMIT :limit
+    """)
+    suspend fun getCategoryPreview(
+        category: String,
         selectedServerId: Long?,
-        type: MediaType?
-    ): Flow<List<MediaItemEntity>>
+        type: MediaType?,
+        limit: Int = 15
+    ): List<MediaItemEntity>
+
+    // Paginação real no SQLite para a tela VER TODOS (40 itens por página, A-Z)
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        ORDER BY m.title ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getCategoryPageAsc(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        limit: Int,
+        offset: Int
+    ): List<MediaItemEntity>
+
+    // Paginação real no SQLite para a tela VER TODOS (40 itens por página, Z-A)
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        ORDER BY m.title DESC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getCategoryPageDesc(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        limit: Int,
+        offset: Int
+    ): List<MediaItemEntity>
+
+    // Paginação real no SQLite para a tela VER TODOS (Mais recentes / ordem de inclusão)
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        ORDER BY m.rowid DESC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getCategoryPageRecent(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        limit: Int,
+        offset: Int
+    ): List<MediaItemEntity>
+
+    // Contagem exata da categoria com filtro de busca e servidor
+    @Query("""
+        SELECT COUNT(DISTINCT COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type))
+        FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+    """)
+    suspend fun countCategoryItems(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String
+    ): Int
+
+    // Busca itens específicos por lista de IDs (usado por Minha Lista e Histórico sem carregar todo o banco)
+    @Query("SELECT * FROM media_items WHERE compositeId IN (:ids)")
+    suspend fun getItemsByIds(ids: List<String>): List<MediaItemEntity>
+
+    // Canais paginados para TV ao Vivo
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = 'LIVE_CHANNEL'
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:category IS NULL OR m.category = :category)
+        GROUP BY COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        ORDER BY m.title ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getLiveChannelsPage(
+        selectedServerId: Long?,
+        category: String?,
+        limit: Int,
+        offset: Int
+    ): List<MediaItemEntity>
 
     @Query("""
         SELECT m.compositeId, m.serverId, s.customName AS serverName,
@@ -75,7 +223,7 @@ interface MediaDao {
         preferredServerId: Long?
     ): Flow<List<ContentSourceUiModel>>
 
-    // Busca Global em 100% do banco sincronizado (sem LIMIT artificial, suporta multi-palavras com % e sem acentos)
+    // Busca Global em 100% do banco sincronizado (com limite de exibição de 150 resultados mais relevantes para proteger a RAM)
     @Query("""
         SELECT m.* FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
@@ -87,6 +235,7 @@ interface MediaDao {
         ORDER BY
           CASE WHEN m.normalizedTitle LIKE :startsWithPattern THEN 0 ELSE 1 END,
           m.title ASC
+        LIMIT 150
     """)
     fun globalSmartSearch(
         likePattern: String,
