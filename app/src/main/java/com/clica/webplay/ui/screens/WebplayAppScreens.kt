@@ -6,7 +6,12 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.text.format.DateUtils
+import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -109,6 +114,28 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
     var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
     var pendingAdultItem by remember { mutableStateOf<MediaItemEntity?>(null) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    val activity = remember(context) { context.findActivity() }
+
+    // Navegação de retorno (botão Voltar do celular e controle remoto Android TV)
+    BackHandler(enabled = true) {
+        when {
+            showExitDialog -> showExitDialog = false
+            pendingAdultItem != null -> pendingAdultItem = null
+            activePlayback != null -> {
+                activePlayback = null
+                activePlaybackTitle = null
+            }
+            selectedItem != null -> selectedItem = null
+            showSearchOverlay -> {
+                viewModel.clearSearch()
+                showSearchOverlay = false
+            }
+            activeCategoryName != null -> activeCategoryName = null
+            currentSection != NavSection.HOME -> currentSection = NavSection.HOME
+            else -> showExitDialog = true
+        }
+    }
 
     // Migração única de favoritos antigos para o Room
     LaunchedEffect(Unit) {
@@ -410,6 +437,30 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 ok
             },
             onDismiss = { pendingAdultItem = null }
+        )
+    }
+
+    // Diálogo de confirmação ao tentar sair na última tela (Início)
+    if (showExitDialog) {
+        AlertDialog(
+            containerColor = BgGraphite,
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("Sair do WEBPLAY", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("Deseja realmente sair do aplicativo?", color = TextSecondary) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                    onClick = {
+                        showExitDialog = false
+                        activity?.finish()
+                    }
+                ) { Text("Sair", color = Color.White, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            }
         )
     }
 }
@@ -2742,6 +2793,7 @@ fun WebplayPlayerScreen(
     var showSubtitlesDialog by remember { mutableStateOf(false) }
     var subtitleOptions by remember { mutableStateOf<List<SubtitleTrackOption>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
+    var showTopControls by remember { mutableStateOf(true) }
 
     // Oculta aviso discreto de troca/recuperação de qualidade após 3 segundos
     LaunchedEffect(qualitySwitchBanner) {
@@ -2889,6 +2941,13 @@ fun WebplayPlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     setShowSubtitleButton(true)
+                    controllerShowTimeoutMs = 4000
+                    controllerHideOnTouch = true
+                    setControllerVisibilityListener(
+                        PlayerView.ControllerVisibilityListener { visibility ->
+                            showTopControls = (visibility == View.VISIBLE)
+                        }
+                    )
                     keepScreenOn = true
                 }
             },
@@ -2922,7 +2981,13 @@ fun WebplayPlayerScreen(
             }
         }
 
-        // Barra Superior Minimalista do Player
+        // Barra Superior Minimalista do Player (oculta automaticamente após 4s e reaparece ao tocar/clicar)
+        AnimatedVisibility(
+            visible = showTopControls || showQualityMenu || showSubtitlesDialog || playbackError,
+            enter = fadeIn(animationSpec = tween(220)),
+            exit = fadeOut(animationSpec = tween(280)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3024,6 +3089,7 @@ fun WebplayPlayerScreen(
                     Icon(Icons.Default.ScreenRotation, contentDescription = "Girar tela", tint = Color.White)
                 }
             }
+        }
         }
 
         // Menu Discreto de Troca de Qualidade (Touch + Controle Remoto Android TV)
