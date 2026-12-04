@@ -6,11 +6,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.data.util.ContentClassifier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
@@ -84,8 +86,8 @@ class WebplayMainViewModel(
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
-    private val _categoryPreviews = MutableStateFlow<Map<String, List<MediaItemEntity>>>(emptyMap())
-    val categoryPreviews: StateFlow<Map<String, List<MediaItemEntity>>> = _categoryPreviews.asStateFlow()
+    private val _categoryPreviews = MutableStateFlow>>(emptyMap())
+    val categoryPreviews: StateFlow>> = _categoryPreviews.asStateFlow()
 
     private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
     val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
@@ -98,13 +100,13 @@ class WebplayMainViewModel(
     private val _favTypeFilter = MutableStateFlow<MediaType?>(null)
     private val _favSearchQuery = MutableStateFlow("")
 
-    private val _seriesInfoCache = MutableStateFlow<Map<String, SeriesInfoUiState>>(emptyMap())
-    val seriesInfoCache: StateFlow<Map<String, SeriesInfoUiState>> = _seriesInfoCache.asStateFlow()
+    private val _seriesInfoCache = MutableStateFlow>(emptyMap())
+    val seriesInfoCache: StateFlow> = _seriesInfoCache.asStateFlow()
 
-    private val _vodInfoCache = MutableStateFlow<Map<String, VodInfoUiState>>(emptyMap())
-    val vodInfoCache: StateFlow<Map<String, VodInfoUiState>> = _vodInfoCache.asStateFlow()
+    private val _vodInfoCache = MutableStateFlow>(emptyMap())
+    val vodInfoCache: StateFlow> = _vodInfoCache.asStateFlow()
 
-    val syncProgressMap: StateFlow<Map<Long, SyncProgressState>> = repository.syncProgressMap
+    val syncProgressMap: StateFlow> = repository.syncProgressMap
 
     init {
         viewModelScope.launch {
@@ -146,8 +148,39 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WebplayUiState())
 
+    val continueWatchingItems: StateFlow<List<ContinueWatchingUiModel>> = combine(
+        repository.watchHistoryDao.observeContinueWatching(profileId = "default", limit = 25),
+        uiState,
+        parentalState
+    ) { entries, homeState, pState ->
+        val activeServerIds = homeState.servers.filter { it.isActive }.map { it.id }.toSet()
+        entries.mapNotNull { hist ->
+            if (hist.isCompleted || hist.positionMs <= 0L) return@mapNotNull null
+            if (hist.lastPlayedServerId !in activeServerIds) return@mapNotNull null
+
+            val resolvedMedia = repository.mediaDao.getItemByCompositeId(hist.contentGroupKey)
+                ?: MediaItemEntity(
+                    compositeId = hist.contentGroupKey,
+                    serverId = hist.lastPlayedServerId,
+                    remoteStreamId = hist.episodeId ?: hist.contentGroupKey.substringAfterLast("_"),
+                    title = hist.title.ifBlank { "Conteúdo" },
+                    normalizedTitle = IptvApiService.normalize(hist.title),
+                    tmdbId = null,
+                    type = hist.mediaType,
+                    category = "",
+                    posterUrl = hist.posterUrl,
+                    streamUrl = hist.nextEpisodeStreamUrl ?: "",
+                    isAvailable = true,
+                    isAdult = ContentClassifier.isAdultContent(hist.title, "")
+                )
+
+            if (pState.isLocked && resolvedMedia.isAdult) return@mapNotNull null
+            ContinueWatchingUiModel(history = hist, mediaItem = resolvedMedia)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val searchUiState: StateFlow<SearchUiState> = combine(
-        _searchQuery.debounce(250L),
+        _searchQuery.debounce(260),
         _searchServerId,
         _searchMediaType,
         parentalState.map { it.isLocked }.distinctUntilChanged()
@@ -174,12 +207,12 @@ class WebplayMainViewModel(
                 type = params.mediaType,
                 serverId = params.serverId,
                 hideAdult = params.hideAdult
-            ).map { results ->
+            ).map { list ->
                 SearchUiState(
                     query = params.query,
                     selectedServerId = params.serverId,
                     selectedMediaType = params.mediaType,
-                    results = results,
+                    results = list,
                     isSearching = false
                 )
             }
@@ -193,12 +226,12 @@ class WebplayMainViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val favoritesUiState: StateFlow<FavoritesUiState> = combine(
+        parentalState.map { it.isLocked }.distinctUntilChanged(),
         _favTypeFilter,
-        _favSearchQuery,
-        parentalState.map { it.isLocked }.distinctUntilChanged()
-    ) { type, query, hideAdult ->
-        Triple(type, query, hideAdult)
-    }.flatMapLatest { (type, query, hideAdult) ->
+        _favSearchQuery.debounce(200)
+    ) { hideAdult, type, query ->
+        Triple(hideAdult, type, query)
+    }.flatMapLatest { (hideAdult, type, query) ->
         val norm = IptvApiService.normalize(query)
         val pattern = if (norm.isBlank()) "" else "%${norm.replace(" ", "%")}%"
         repository.favoriteDao.observeFavorites(hideAdult, type, pattern).map { list ->
@@ -215,7 +248,7 @@ class WebplayMainViewModel(
         confirmPin: String,
         question: String,
         answer: String
-    ): Result<Unit> = parentalManager.setupPin(pin, confirmPin, question, answer, enableImmediately = true)
+    ): Result<Unit> = parentalManager.setupPin(pin, confirmPin, question, answer)
 
     fun setParentalEnabled(enabled: Boolean, currentPin: String? = null): Result<Unit> =
         parentalManager.setEnabled(enabled, currentPin)
@@ -240,9 +273,9 @@ class WebplayMainViewModel(
             item.type == MediaType.LIVE_CHANNEL && item.logicalChannelKey.isNotBlank() ->
                 "live_${item.logicalChannelKey}"
             !item.tmdbId.isNullOrBlank() ->
-                item.tmdbId
+                "tmdb_${item.type.name}_${item.tmdbId}"
             else ->
-                "${item.normalizedTitle}_${item.type.name}"
+                "title_${item.type.name}_${item.normalizedTitle}"
         }
     }
 
@@ -264,7 +297,7 @@ class WebplayMainViewModel(
                         contentGroupKey = key,
                         representativeCompositeId = item.compositeId,
                         title = displayTitle,
-                        normalizedTitle = ContentClassifier.normalize(displayTitle),
+                        normalizedTitle = IptvApiService.normalize(displayTitle),
                         type = item.type,
                         category = item.category,
                         posterUrl = item.posterUrl,
@@ -302,21 +335,21 @@ class WebplayMainViewModel(
     fun migrateLegacyFavoritesIfNeeded(context: Context) {
         viewModelScope.launch {
             val prefs = context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("migrated_favs_to_room", false)) return@launch
+            if (prefs.getBoolean("favorites_migrated_v3", false)) return@launch
             val legacyIds = prefs.getStringSet("my_list", emptySet())?.toList().orEmpty()
             if (legacyIds.isNotEmpty()) {
                 val items = repository.mediaDao.getItemsByIds(legacyIds)
                 items.forEach { toggleFavorite(it) }
             }
-            prefs.edit().putBoolean("migrated_favs_to_room", true).apply()
+            prefs.edit().putBoolean("favorites_migrated_v3", true).apply()
         }
     }
 
     fun observeChannelQualities(item: MediaItemEntity): Flow<List<ContentSourceUiModel>> {
-        if (item.type == MediaType.LIVE_CHANNEL && item.logicalChannelKey.isNotBlank()) {
-            return repository.mediaDao.observeChannelQualitySources(item.logicalChannelKey)
+        if (item.type != MediaType.LIVE_CHANNEL || item.logicalChannelKey.isBlank()) {
+            return observeCompatibleSources(item)
         }
-        return observeCompatibleSources(item)
+        return repository.mediaDao.observeChannelQualitySources(item.logicalChannelKey)
     }
 
     suspend fun resolveBestChannelSource(item: MediaItemEntity): ContentSourceUiModel {
@@ -359,39 +392,42 @@ class WebplayMainViewModel(
             serverId = serverId,
             searchQuery = "",
             sortOrder = CategorySortOrder.ALPHA_ASC,
+            totalCount = 0,
             items = emptyList(),
-            isLoading = false,
+            isLoading = true,
             hasMore = true
         )
         loadNextCategoryPage(reset = true)
     }
 
     fun updateCategorySearch(query: String) {
-        _categoryPageState.value = _categoryPageState.value.copy(searchQuery = query)
+        _categoryPageState.update { it.copy(searchQuery = query) }
         loadNextCategoryPage(reset = true)
     }
 
     fun updateCategorySort(order: CategorySortOrder) {
-        _categoryPageState.value = _categoryPageState.value.copy(sortOrder = order)
+        _categoryPageState.update { it.copy(sortOrder = order) }
         loadNextCategoryPage(reset = true)
     }
 
     fun updateCategoryServerFilter(serverId: Long?) {
-        _categoryPageState.value = _categoryPageState.value.copy(serverId = serverId)
+        _categoryPageState.update { it.copy(serverId = serverId) }
         loadNextCategoryPage(reset = true)
     }
 
     fun loadNextCategoryPage(reset: Boolean = false) {
         val st = _categoryPageState.value
-        if (st.isLoading) return
-        if (!reset && !st.hasMore) return
+        if (st.categoryName.isBlank()) return
+        if (!reset && (st.isLoading || !st.hasMore)) return
 
         val hideAdult = parentalState.value.isLocked
         val offset = if (reset) 0 else st.items.size
-        _categoryPageState.value = st.copy(
-            isLoading = true,
-            items = if (reset) emptyList() else st.items
-        )
+        _categoryPageState.update {
+            it.copy(
+                isLoading = true,
+                items = if (reset) emptyList() else it.items
+            )
+        }
 
         viewModelScope.launch {
             val normalized = IptvApiService.normalize(st.searchQuery)
@@ -418,12 +454,14 @@ class WebplayMainViewModel(
             val existingIds = existing.map { it.compositeId }.toHashSet()
             val merged = existing + page.filter { it.compositeId !in existingIds }
 
-            _categoryPageState.value = _categoryPageState.value.copy(
-                totalCount = total,
-                items = merged,
-                isLoading = false,
-                hasMore = page.size >= pageSize && merged.size < total
-            )
+            _categoryPageState.update {
+                it.copy(
+                    totalCount = total,
+                    items = merged,
+                    isLoading = false,
+                    hasMore = page.size >= pageSize && merged.size < total
+                )
+            }
         }
     }
 
@@ -436,7 +474,7 @@ class WebplayMainViewModel(
         if (ids.isEmpty()) return emptyList()
         val items = repository.mediaDao.getItemsByIds(ids)
         return if (parentalState.value.isLocked) {
-            items.filterNot { isItemAdultProtected(it) }
+            items.filterNot { it.isAdult || ContentClassifier.isAdultContent(it.title, it.category) }
         } else {
             items
         }
@@ -456,8 +494,6 @@ class WebplayMainViewModel(
 
     fun clearSearch() {
         _searchQuery.value = ""
-        _searchServerId.value = null
-        _searchMediaType.value = null
     }
 
     fun loadVodInfo(serverId: Long, vodId: String, forceRefresh: Boolean = false) {
@@ -471,10 +507,12 @@ class WebplayMainViewModel(
         viewModelScope.launch {
             try {
                 val result = apiService.fetchVodInfo(server, vodId)
-                _vodInfoCache.value = _vodInfoCache.value + (key to VodInfoUiState(isLoading = false, data = result))
+                _vodInfoCache.value = _vodInfoCache.value + (
+                    key to VodInfoUiState(isLoading = false, data = result, errorMessage = null)
+                )
             } catch (e: Throwable) {
                 _vodInfoCache.value = _vodInfoCache.value + (
-                    key to VodInfoUiState(isLoading = false, errorMessage = e.message)
+                    key to VodInfoUiState(isLoading = false, data = null, errorMessage = e.message)
                 )
             }
         }
@@ -540,16 +578,127 @@ class WebplayMainViewModel(
         return repository.watchHistoryDao.observeHistory(contentGroupKey(item))
     }
 
-    fun saveProgress(item: MediaItemEntity, serverId: Long, positionMs: Long, durationMs: Long) {
-        viewModelScope.launch {
+    fun registerEpisodeContext(
+        item: MediaItemEntity,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        episodeId: String,
+        episodeTitle: String,
+        streamUrl: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val key = contentGroupKey(item)
+            val existing = repository.watchHistoryDao.getHistorySync(key)
+            val nextEp = resolveNextEpisode(item, seasonNumber, episodeNumber)
+            val isSameEpisode = existing?.seasonNumber == seasonNumber && existing.episodeNumber == episodeNumber
+
             repository.watchHistoryDao.upsertHistory(
                 WatchHistoryEntity(
-                    contentGroupKey = contentGroupKey(item),
-                    lastPlayedServerId = serverId,
-                    positionMs = positionMs,
-                    durationMs = durationMs
+                    contentGroupKey = key,
+                    profileId = existing?.profileId ?: "default",
+                    mediaType = item.type,
+                    title = item.title,
+                    posterUrl = item.posterUrl ?: existing?.posterUrl,
+                    lastPlayedServerId = item.serverId,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber,
+                    episodeId = episodeId,
+                    episodeTitle = episodeTitle,
+                    nextSeasonNumber = nextEp?.seasonNumber,
+                    nextEpisodeNumber = nextEp?.episodeNumber,
+                    nextEpisodeId = nextEp?.episodeId,
+                    nextEpisodeTitle = nextEp?.title,
+                    nextEpisodeStreamUrl = nextEp?.streamUrl ?: streamUrl,
+                    positionMs = if (isSameEpisode && existing?.isCompleted != true) (existing?.positionMs ?: 0L) else 0L,
+                    durationMs = if (isSameEpisode) (existing?.durationMs ?: 0L) else 0L,
+                    isCompleted = false,
+                    updatedAt = System.currentTimeMillis()
                 )
             )
+        }
+    }
+
+    fun saveProgress(item: MediaItemEntity, serverId: Long, positionMs: Long, durationMs: Long) {
+        if (item.type == MediaType.LIVE_CHANNEL) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val key = contentGroupKey(item)
+            val safePos = positionMs.coerceAtLeast(0L)
+            val safeDur = durationMs.coerceAtLeast(0L)
+            val ratio = if (safeDur > 0L) safePos.toDouble() / safeDur.toDouble() else 0.0
+            val completed = safeDur > 0L && ratio >= 0.95
+
+            val existing = repository.watchHistoryDao.getHistorySync(key)
+            val nextEp = if (
+                item.type == MediaType.SERIES &&
+                existing?.seasonNumber != null &&
+                existing.episodeNumber != null
+            ) {
+                resolveNextEpisode(item, existing.seasonNumber, existing.episodeNumber)
+            } else {
+                null
+            }
+
+            repository.watchHistoryDao.upsertHistory(
+                WatchHistoryEntity(
+                    contentGroupKey = key,
+                    profileId = existing?.profileId ?: "default",
+                    mediaType = item.type,
+                    title = item.title.ifBlank { existing?.title.orEmpty() },
+                    posterUrl = item.posterUrl ?: existing?.posterUrl,
+                    lastPlayedServerId = serverId,
+                    seasonNumber = existing?.seasonNumber,
+                    episodeNumber = existing?.episodeNumber,
+                    episodeId = existing?.episodeId,
+                    episodeTitle = existing?.episodeTitle,
+                    nextSeasonNumber = nextEp?.seasonNumber ?: existing?.nextSeasonNumber,
+                    nextEpisodeNumber = nextEp?.episodeNumber ?: existing?.nextEpisodeNumber,
+                    nextEpisodeId = nextEp?.episodeId ?: existing?.nextEpisodeId,
+                    nextEpisodeTitle = nextEp?.title ?: existing?.nextEpisodeTitle,
+                    nextEpisodeStreamUrl = nextEp?.streamUrl ?: existing?.nextEpisodeStreamUrl,
+                    positionMs = if (completed) safeDur else safePos,
+                    durationMs = safeDur,
+                    isCompleted = completed,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    private suspend fun resolveNextEpisode(
+        item: MediaItemEntity,
+        currentSeason: Int,
+        currentEpisode: Int
+    ): SeriesEpisodeItem? {
+        val cacheKey = "${item.serverId}_${item.remoteStreamId}"
+        val cached = _seriesInfoCache.value[cacheKey]?.data
+            ?: runCatching {
+                val server = repository.serverDao.getActiveServersSync().firstOrNull { it.id == item.serverId }
+                if (server != null) apiService.fetchSeriesInfo(server, item.remoteStreamId) else null
+            }.getOrNull()
+
+        val seasons = cached?.seasons.orEmpty().sortedBy { it.seasonNumber }
+        val sameSeasonNext = seasons.firstOrNull { it.seasonNumber == currentSeason }
+            ?.episodes
+            ?.sortedBy { it.episodeNumber }
+            ?.firstOrNull { it.episodeNumber > currentEpisode }
+
+        if (sameSeasonNext != null) return sameSeasonNext
+
+        return seasons.firstOrNull { it.seasonNumber > currentSeason }
+            ?.episodes
+            ?.sortedBy { it.episodeNumber }
+            ?.firstOrNull()
+    }
+
+    fun restartProgress(item: MediaItemEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.watchHistoryDao.restartHistoryItem(contentGroupKey(item))
+        }
+    }
+
+    fun removeFromContinueWatching(contentGroupKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.watchHistoryDao.deleteHistoryByKey(contentGroupKey)
         }
     }
 
