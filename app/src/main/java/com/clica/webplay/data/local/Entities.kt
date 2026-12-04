@@ -67,12 +67,33 @@ data class MediaItemEntity(
     val qualityRank: Int = 0
 )
 
-@Entity(tableName = "watch_history")
+@Entity(
+    tableName = "watch_history",
+    indices = [
+        Index("profileId"),
+        Index("isCompleted"),
+        Index("updatedAt")
+    ]
+)
 data class WatchHistoryEntity(
     @PrimaryKey val contentGroupKey: String,
+    val profileId: String = "default",
+    val mediaType: MediaType = MediaType.MOVIE,
+    val title: String = "",
+    val posterUrl: String? = null,
     val lastPlayedServerId: Long,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val episodeId: String? = null,
+    val episodeTitle: String? = null,
+    val nextSeasonNumber: Int? = null,
+    val nextEpisodeNumber: Int? = null,
+    val nextEpisodeId: String? = null,
+    val nextEpisodeTitle: String? = null,
+    val nextEpisodeStreamUrl: String? = null,
     val positionMs: Long,
     val durationMs: Long,
+    val isCompleted: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -110,4 +131,9 @@ data class ContentSourceUiModel(
 data class CategoryCountItem(
     val category: String,
     val itemCount: Int
+)
+
+data class ContinueWatchingUiModel(
+    val history: WatchHistoryEntity,
+    val mediaItem: MediaItemEntity
 )
