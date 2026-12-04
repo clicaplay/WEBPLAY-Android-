@@ -85,11 +85,11 @@ class WebplayMainViewModel(
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
-    private val _categoryPreviews = MutableStateFlow>>(emptyMap())
-    val categoryPreviews: StateFlow>> = _categoryPreviews.asStateFlow()
+    private val _categoryPreviews = MutableStateFlow(emptyMap<String, List<MediaItemEntity>>())
+    val categoryPreviews = _categoryPreviews.asStateFlow()
 
     private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
-    val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
+    val categoryPageState = _categoryPageState.asStateFlow()
     private val pageSize = 40
 
     private val _searchQuery = MutableStateFlow("")
@@ -99,11 +99,11 @@ class WebplayMainViewModel(
     private val _favTypeFilter = MutableStateFlow<MediaType?>(null)
     private val _favSearchQuery = MutableStateFlow("")
 
-    private val _seriesInfoCache = MutableStateFlow>(emptyMap())
-    val seriesInfoCache: StateFlow> = _seriesInfoCache.asStateFlow()
+    private val _seriesInfoCache = MutableStateFlow(emptyMap<String, SeriesInfoUiState>())
+    val seriesInfoCache = _seriesInfoCache.asStateFlow()
 
-    private val _vodInfoCache = MutableStateFlow>(emptyMap())
-    val vodInfoCache: StateFlow> = _vodInfoCache.asStateFlow()
+    private val _vodInfoCache = MutableStateFlow(emptyMap<String, VodInfoUiState>())
+    val vodInfoCache = _vodInfoCache.asStateFlow()
 
     val syncProgressMap = repository.syncProgressMap
 
@@ -218,7 +218,7 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchUiState())
 
-    val rawSearchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    val rawSearchQuery = _searchQuery.asStateFlow()
 
     val favoriteKeys: StateFlow<Set<String>> = repository.favoriteDao.observeAllFavoriteKeys()
         .map { it.toSet() }
