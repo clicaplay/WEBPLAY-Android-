@@ -2941,32 +2941,37 @@ fun WebplayPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                 val failedUrl = currentSource.streamUrl
-                failedUrls = failedUrls + failedUrl
+                val updatedFailedUrls = failedUrls + failedUrl
+                failedUrls = updatedFailedUrls
 
-                // Recuperação automática para TV ao Vivo:
-                // 1. Se o usuário trocou de qualidade e a nova falhou, retorna automaticamente à fonte anterior
-                val prev = previousWorkingSource
-                if (isLiveChannel && prev != null && prev.streamUrl != failedUrl && prev.streamUrl !in failedUrls) {
-                    qualitySwitchBanner = "Qualidade indisponível. Retornando para ${prev.qualityLabel.ifBlank { "fonte anterior" }}."
-                    currentSource = prev
+                // Busca automática em cascata ao encontrar erro ou falha de conexão:
+                // Prioriza outras qualidades/servidores disponíveis para o conteúdo (canal ou VOD)
+                val candidates = allAvailableSources.filter {
+                    it.isAvailable && it.streamUrl !in updatedFailedUrls
+                }
+                val sameQualityOtherServer = candidates.firstOrNull {
+                    it.qualityLabel.equals(currentSource.qualityLabel, ignoreCase = true) &&
+                        it.serverId != currentSource.serverId
+                }
+                val nextFallback = sameQualityOtherServer
+                    ?: candidates.firstOrNull()
+                    ?: previousWorkingSource?.takeIf {
+                        it.streamUrl != failedUrl && it.streamUrl !in updatedFailedUrls
+                    }
+
+                if (nextFallback != null) {
+                    val qPart = nextFallback.qualityLabel.takeIf { it.isNotBlank() && it != "Padrão" }
+                    val destLabel = listOfNotNull(qPart, nextFallback.serverName).joinToString(" • ")
+                    qualitySwitchBanner = "Falha na conexão. Buscando outra opção: $destLabel..."
+                    isBuffering = true
+                    playbackError = false
+                    currentSource = nextFallback
                     return
                 }
 
-                // 2. Se estiver em modo Auto, tenta automaticamente a próxima melhor qualidade disponível
-                if (isLiveChannel && isAutoQuality) {
-                    val nextBest = allAvailableSources.firstOrNull {
-                        it.isAvailable && it.streamUrl !in failedUrls
-                    }
-                    if (nextBest != null) {
-                        qualitySwitchBanner = "Ajustando qualidade para ${nextBest.qualityLabel.ifBlank { nextBest.serverName }}..."
-                        currentSource = nextBest
-                        return
-                    }
-                }
-
+                isBuffering = false
                 playbackErrorMessage = error.localizedMessage ?: "Erro de conexão ou stream indisponível."
                 playbackError = true
             }
@@ -3171,42 +3176,49 @@ fun WebplayPlayerScreen(
         }
         }
 
-        // Menu Discreto de Troca de Qualidade (Touch + Controle Remoto Android TV)
+        // Menu Discreto de Troca de Qualidade e Servidor (Vertical + Horizontal + TV)
         if (showQualityMenu && isLiveChannel) {
             AlertDialog(
                 containerColor = BgGraphite,
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = Modifier
+                    .fillMaxWidth(if (isLandscape) 0.56f else 0.90f)
+                    .heightIn(max = if (isLandscape) 340.dp else 560.dp),
                 onDismissRequest = { showQualityMenu = false },
                 title = {
                     Column {
                         Text(displayTitle.uppercase(), color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                        Text("Selecionar Qualidade", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text("Selecionar Qualidade / Servidor", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     }
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // Opção Auto (Melhor disponível)
-                        val bestAuto = allAvailableSources.firstOrNull { it.isAvailable } ?: currentSource
-                        QualityOptionRow(
-                            label = "Auto (${bestAuto.qualityLabel.ifBlank { "Melhor disponível" }})",
-                            subtitle = "Seleciona automaticamente a melhor fonte",
-                            selected = isAutoQuality,
-                            onClick = {
-                                isAutoQuality = true
-                                failedUrls = emptySet()
-                                if (currentSource.streamUrl != bestAuto.streamUrl) {
-                                    qualitySwitchBanner = "Trocando para Auto (${bestAuto.qualityLabel.ifBlank { bestAuto.serverName }})..."
-                                    currentSource = bestAuto
+                    val bestAuto = allAvailableSources.firstOrNull { it.isAvailable } ?: currentSource
+                    val qualityCounts = allAvailableSources.groupingBy { it.qualityLabel.ifBlank { "Padrão" } }.eachCount()
+                    val distinctServersCount = allAvailableSources.map { it.serverId }.distinct().size
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item(key = "quality_auto") {
+                            QualityOptionRow(
+                                label = "Auto (${bestAuto.qualityLabel.ifBlank { "Melhor disponível" }})",
+                                subtitle = "Seleciona automaticamente a melhor fonte • ${bestAuto.serverName}",
+                                selected = isAutoQuality,
+                                onClick = {
+                                    isAutoQuality = true
+                                    failedUrls = emptySet()
+                                    if (currentSource.streamUrl != bestAuto.streamUrl) {
+                                        qualitySwitchBanner = "Trocando para Auto (${bestAuto.qualityLabel.ifBlank { bestAuto.serverName }})..."
+                                        currentSource = bestAuto
+                                    }
+                                    showQualityMenu = false
                                 }
-                                showQualityMenu = false
-                            }
-                        )
-
-                        // Opções reais disponíveis para o canal lógico (4K, Full HD, HD, SD, etc.)
-                        val qualityCounts = allAvailableSources.groupingBy { it.qualityLabel.ifBlank { "Padrão" } }.eachCount()
-                        allAvailableSources.forEach { src ->
+                            )
+                        }
+                        items(allAvailableSources, key = { it.streamUrl }) { src ->
                             val qLabel = src.qualityLabel.ifBlank { "Padrão" }
                             val isSelected = !isAutoQuality && currentSource.streamUrl == src.streamUrl
-                            val showServerTag = (qualityCounts[qLabel] ?: 0) > 1 || allAvailableSources.map { it.serverId }.distinct().size > 1
+                            val showServerTag = (qualityCounts[qLabel] ?: 0) > 1 || distinctServersCount > 1
                             QualityOptionRow(
                                 label = qLabel,
                                 subtitle = if (showServerTag) src.serverName else null,
@@ -3215,7 +3227,7 @@ fun WebplayPlayerScreen(
                                     isAutoQuality = false
                                     failedUrls = failedUrls - src.streamUrl
                                     if (currentSource.streamUrl != src.streamUrl) {
-                                        qualitySwitchBanner = "Trocando para $qLabel..."
+                                        qualitySwitchBanner = "Trocando para $qLabel (${src.serverName})..."
                                         currentSource = src
                                     }
                                     showQualityMenu = false
