@@ -388,9 +388,46 @@ interface MediaDao {
 
 @Dao
 interface WatchHistoryDao {
-    @Query("SELECT * FROM watch_history WHERE contentGroupKey = :key LIMIT 1")
-    fun observeHistory(key: String): Flow<WatchHistoryEntity?>
+    @Query("SELECT * FROM watch_history WHERE contentGroupKey = :key AND profileId = :profileId LIMIT 1")
+    fun observeHistory(key: String, profileId: String = "default"): Flow<WatchHistoryEntity?>
+
+    @Query("SELECT * FROM watch_history WHERE contentGroupKey = :key AND profileId = :profileId LIMIT 1")
+    suspend fun getHistorySync(key: String, profileId: String = "default"): WatchHistoryEntity?
+
+    @Query("""
+        SELECT * FROM watch_history
+        WHERE profileId = :profileId
+          AND isCompleted = 0
+          AND positionMs > 0
+        ORDER BY updatedAt DESC
+        LIMIT :limit
+    """)
+    fun observeContinueWatching(profileId: String = "default", limit: Int = 25): Flow<List<WatchHistoryEntity>>
+
+    @Query("""
+        SELECT * FROM watch_history
+        WHERE profileId = :profileId
+        ORDER BY updatedAt DESC
+        LIMIT :limit
+    """)
+    fun observeAllHistory(profileId: String = "default", limit: Int = 60): Flow<List<WatchHistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(history: WatchHistoryEntity)
+
+    @Query("""
+        UPDATE watch_history
+        SET positionMs = 0,
+            isCompleted = 0,
+            updatedAt = :updatedAt
+        WHERE contentGroupKey = :key AND profileId = :profileId
+    """)
+    suspend fun restartHistoryItem(
+        key: String,
+        profileId: String = "default",
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM watch_history WHERE contentGroupKey = :key AND profileId = :profileId")
+    suspend fun deleteHistoryByKey(key: String, profileId: String = "default")
 }
