@@ -86,10 +86,10 @@ class WebplayMainViewModel(
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
     private val _categoryPreviews = MutableStateFlow>>(emptyMap())
-    val categoryPreviews = _categoryPreviews.asStateFlow()
+    val categoryPreviews: StateFlow>> = _categoryPreviews.asStateFlow()
 
     private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
-    val categoryPageState = _categoryPageState.asStateFlow()
+    val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
     private val pageSize = 40
 
     private val _searchQuery = MutableStateFlow("")
@@ -100,10 +100,10 @@ class WebplayMainViewModel(
     private val _favSearchQuery = MutableStateFlow("")
 
     private val _seriesInfoCache = MutableStateFlow>(emptyMap())
-    val seriesInfoCache = _seriesInfoCache.asStateFlow()
+    val seriesInfoCache: StateFlow> = _seriesInfoCache.asStateFlow()
 
     private val _vodInfoCache = MutableStateFlow>(emptyMap())
-    val vodInfoCache = _vodInfoCache.asStateFlow()
+    val vodInfoCache: StateFlow> = _vodInfoCache.asStateFlow()
 
     val syncProgressMap = repository.syncProgressMap
 
@@ -218,7 +218,7 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchUiState())
 
-    val rawSearchQuery = _searchQuery.asStateFlow()
+    val rawSearchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     val favoriteKeys: StateFlow<Set<String>> = repository.favoriteDao.observeAllFavoriteKeys()
         .map { it.toSet() }
