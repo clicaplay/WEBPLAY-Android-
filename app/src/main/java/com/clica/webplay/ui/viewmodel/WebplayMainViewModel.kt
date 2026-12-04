@@ -10,7 +10,6 @@ import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.repository.SourceRepository
-import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -81,16 +80,16 @@ class WebplayMainViewModel(
 
     private val apiService = IptvApiService()
 
-    val parentalState: StateFlow<ParentalControlState> = parentalManager.state
+    val parentalState = parentalManager.state
 
     private val _selectedServerId = MutableStateFlow<Long?>(null)
     private val _selectedMediaType = MutableStateFlow<MediaType?>(null)
 
     private val _categoryPreviews = MutableStateFlow>>(emptyMap())
-    val categoryPreviews: StateFlow>> = _categoryPreviews.asStateFlow()
+    val categoryPreviews = _categoryPreviews.asStateFlow()
 
     private val _categoryPageState = MutableStateFlow(CategoryPageUiState())
-    val categoryPageState: StateFlow<CategoryPageUiState> = _categoryPageState.asStateFlow()
+    val categoryPageState = _categoryPageState.asStateFlow()
     private val pageSize = 40
 
     private val _searchQuery = MutableStateFlow("")
@@ -101,12 +100,12 @@ class WebplayMainViewModel(
     private val _favSearchQuery = MutableStateFlow("")
 
     private val _seriesInfoCache = MutableStateFlow>(emptyMap())
-    val seriesInfoCache: StateFlow> = _seriesInfoCache.asStateFlow()
+    val seriesInfoCache = _seriesInfoCache.asStateFlow()
 
     private val _vodInfoCache = MutableStateFlow>(emptyMap())
-    val vodInfoCache: StateFlow> = _vodInfoCache.asStateFlow()
+    val vodInfoCache = _vodInfoCache.asStateFlow()
 
-    val syncProgressMap: StateFlow> = repository.syncProgressMap
+    val syncProgressMap = repository.syncProgressMap
 
     init {
         viewModelScope.launch {
@@ -219,7 +218,7 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchUiState())
 
-    val rawSearchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    val rawSearchQuery = _searchQuery.asStateFlow()
 
     val favoriteKeys: StateFlow<Set<String>> = repository.favoriteDao.observeAllFavoriteKeys()
         .map { it.toSet() }
