@@ -21,7 +21,7 @@ class Converters {
 
 @Database(
     entities = [ServerEntity::class, MediaItemEntity::class, WatchHistoryEntity::class, FavoriteEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -70,6 +70,28 @@ abstract class WebplayDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN profileId TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN mediaType TEXT NOT NULL DEFAULT 'MOVIE'")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN posterUrl TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN seasonNumber INTEGER")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN episodeNumber INTEGER")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN episodeId TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN episodeTitle TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN nextSeasonNumber INTEGER")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN nextEpisodeNumber INTEGER")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN nextEpisodeId TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN nextEpisodeTitle TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN nextEpisodeStreamUrl TEXT")
+                db.execSQL("ALTER TABLE watch_history ADD COLUMN isCompleted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_watch_history_profileId ON watch_history(profileId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_watch_history_isCompleted ON watch_history(isCompleted)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_watch_history_updatedAt ON watch_history(updatedAt)")
+            }
+        }
+
         fun getInstance(context: Context): WebplayDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -77,7 +99,7 @@ abstract class WebplayDatabase : RoomDatabase() {
                     WebplayDatabase::class.java,
                     "webplay_sources.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
