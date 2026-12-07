@@ -4,16 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.text.format.DateUtils
-import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -28,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -43,8 +42,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,16 +64,22 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
-import com.clica.webplay.R
 import com.clica.webplay.data.local.*
-import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.repository.SyncProgressState
-import com.clica.webplay.ui.theme.*
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val BgDeepBlack = Color(0xFF08080A)
+private val BgGraphite = Color(0xFF141418)
+private val BgGraphiteLight = Color(0xFF1E1E24)
+private val AccentRed = Color(0xFFE50914)
+private val TextSecondary = Color(0xFFB3B3BC)
+private val BorderSubtle = Color(0xFF2A2A34)
+private val StatusOnline = Color(0xFF22C55E)
+private val StatusOffline = Color(0xFFEF4444)
 
 enum class NavSection(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Default.Home),
@@ -82,6 +88,55 @@ enum class NavSection(val label: String, val icon: ImageVector) {
     CHANNELS("Canais", Icons.Default.LiveTv),
     MY_LIST("Minha Lista", Icons.Default.Bookmark),
     SERVERS("Servidores", Icons.Default.Dns)
+}
+
+@Composable
+fun IntroSplashScreen(onFinished: () -> Unit) {
+    val scale by animateFloatAsState(
+        targetValue = 1.05f,
+        animationSpec = tween(durationMillis = 1400),
+        label = "introLogoScale"
+    )
+
+    LaunchedEffect(Unit) {
+        delay(1600L)
+        onFinished()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgDeepBlack),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.scale(scale)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AccentRed),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "WEBPLAY",
+                    tint = Color.White,
+                    modifier = Modifier.size(48.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "WEBPLAY",
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 2.sp
+            )
+        }
+    }
 }
 
 @Composable
@@ -104,7 +159,6 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var showExitDialog by remember { mutableStateOf(false) }
     val activity = remember(context) { context.findActivity() }
 
-    // Navegação de retorno (botão Voltar do celular e controle remoto Android TV)
     BackHandler(enabled = true) {
         when {
             showExitDialog -> showExitDialog = false
@@ -295,40 +349,39 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         onBack = { activeCategoryName = null }
                                     )
                                 } else {
-                                val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
-                                val previews by viewModel.categoryPreviews.collectAsState()
-                                StreamingHomeScreen(
-                                    section = currentSection,
-                                    servers = state.servers,
-                                    selectedServerId = state.selectedServerId,
-                                    selectedMediaType = state.selectedMediaType,
-                                    categories = state.categories,
-                                    categoryPreviews = previews,
-                                    recentItems = state.recentItems,
-                                    popularMovies = state.popularMovies,
-                                    featuredSeries = state.featuredSeries,
-                                    continueWatchingItems = continueWatchingItems,
-                                    favoriteKeys = favoriteKeys,
-                                    isItemFavorited = { viewModel.contentGroupKey(it) in favoriteKeys },
-                                    hideAdult = parentalState.isLocked,
-                                    onSelectServer = viewModel::selectServerFilter,
-                                    onRequestCategoryPreview = { cat ->
-                                        viewModel.loadCategoryPreviewIfNeeded(cat, state.selectedServerId, state.selectedMediaType)
-                                    },
-                                    onOpenCategoryAll = { catName ->
-                                        activeCategoryName = catName
-                                        viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
-                                    },
-                                    onToggleFavorite = { viewModel.toggleFavorite(it) },
-                                    onContinueWatchingItem = { cw -> handleItemClick(cw.mediaItem) },
-                                    onRestartWatchingItem = { item -> viewModel.restartProgress(item) },
-                                    onRemoveContinueWatching = { key -> viewModel.removeFromContinueWatching(key) },
-                                    onOpenItemDetails = { handleItemClick(it) },
-                                    onOpenInfo = { selectedItem = it },
-                                    onOpenSearch = { showSearchOverlay = true },
-                                    onOpenServers = { currentSection = NavSection.SERVERS },
-                                    onQuickPlay = { item -> handleItemClick(item) }
-                                )
+                                    val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
+                                    val previews by viewModel.categoryPreviews.collectAsState()
+                                    StreamingHomeScreen(
+                                        section = currentSection,
+                                        servers = state.servers,
+                                        selectedServerId = state.selectedServerId,
+                                        selectedMediaType = state.selectedMediaType,
+                                        categories = state.categories,
+                                        categoryPreviews = previews,
+                                        recentItems = state.recentItems,
+                                        popularMovies = state.popularMovies,
+                                        featuredSeries = state.featuredSeries,
+                                        continueWatchingItems = continueWatchingItems,
+                                        isItemFavorited = { viewModel.contentGroupKey(it) in favoriteKeys },
+                                        hideAdult = parentalState.isLocked,
+                                        onSelectServer = viewModel::selectServerFilter,
+                                        onRequestCategoryPreview = { cat ->
+                                            viewModel.loadCategoryPreviewIfNeeded(cat, state.selectedServerId, state.selectedMediaType)
+                                        },
+                                        onOpenCategoryAll = { catName ->
+                                            activeCategoryName = catName
+                                            viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                                        },
+                                        onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                        onContinueWatchingItem = { cw -> handleItemClick(cw.mediaItem) },
+                                        onRestartWatchingItem = { item -> viewModel.restartProgress(item) },
+                                        onRemoveContinueWatching = { key -> viewModel.removeFromContinueWatching(key) },
+                                        onOpenItemDetails = { handleItemClick(it) },
+                                        onOpenInfo = { selectedItem = it },
+                                        onOpenSearch = { showSearchOverlay = true },
+                                        onOpenServers = { currentSection = NavSection.SERVERS },
+                                        onQuickPlay = { item -> handleItemClick(item) }
+                                    )
                                 }
                             }
                         }
@@ -449,6 +502,400 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 }
 
 @Composable
+private fun AdultPinUnlockDialog(
+    parentalState: ParentalControlState,
+    onDismiss: () -> Unit,
+    onUnlockSuccess: (String) -> Boolean
+) {
+    var pinInput by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BgGraphite,
+        title = {
+            Text(
+                text = "Bloqueio Parental",
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (parentalState.isConfigured) {
+                        "Digite o PIN parental para desbloquear o conteúdo."
+                    } else {
+                        "Conteúdo protegido. Configure um PIN na aba Servidores para gerenciar o bloqueio."
+                    },
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = {
+                        pinInput = it
+                        errorMsg = null
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    label = { Text("PIN", color = TextSecondary) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentRed,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                if (errorMsg != null) {
+                    Text(errorMsg!!, color = StatusOffline, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!onUnlockSuccess(pinInput.trim())) {
+                        errorMsg = "PIN inválido."
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+            ) {
+                Text("Desbloquear", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ParentalControlSettingsDialog(
+    parentalState: ParentalControlState,
+    onDismiss: () -> Unit,
+    onSetupPin: (String, String, String, String) -> Result<Unit>,
+    onSetEnabled: (Boolean, String?) -> Result<Unit>,
+    onChangePin: (String, String, String) -> Result<Unit>,
+    onResetPin: (String, String, String) -> Result<Unit>,
+    onUnlockTemp: (String) -> Boolean,
+    onLockNow: () -> Unit
+) {
+    var mode by remember { mutableStateOf(if (parentalState.isConfigured) "MANAGE" else "SETUP") }
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var currentPin by remember { mutableStateOf("") }
+    var question by remember { mutableStateOf(parentalState.securityQuestion.orEmpty()) }
+    var answer by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BgGraphite,
+        title = {
+            Text("Controle Parental", color = Color.White, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (parentalState.isConfigured) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PremiumFilterPill(
+                            text = "Status",
+                            selected = mode == "MANAGE",
+                            onClick = { mode = "MANAGE"; feedback = null }
+                        )
+                        PremiumFilterPill(
+                            text = "Alterar PIN",
+                            selected = mode == "CHANGE",
+                            onClick = { mode = "CHANGE"; feedback = null }
+                        )
+                        PremiumFilterPill(
+                            text = "Recuperar",
+                            selected = mode == "RESET",
+                            onClick = { mode = "RESET"; feedback = null }
+                        )
+                    }
+                }
+
+                when (mode) {
+                    "SETUP" -> {
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Novo PIN (4+ dígitos)", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = { confirmPin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Confirmar PIN", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = question,
+                            onValueChange = { question = it; feedback = null },
+                            singleLine = true,
+                            label = { Text("Pergunta de recuperação", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = answer,
+                            onValueChange = { answer = it; feedback = null },
+                            singleLine = true,
+                            label = { Text("Resposta secreta", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                    }
+                    "CHANGE" -> {
+                        OutlinedTextField(
+                            value = currentPin,
+                            onValueChange = { currentPin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("PIN atual", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Novo PIN", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = { confirmPin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                    }
+                    "RESET" -> {
+                        if (!parentalState.securityQuestion.isNullOrBlank()) {
+                            Text(
+                                text = "Pergunta: ${parentalState.securityQuestion}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedTextField(
+                            value = answer,
+                            onValueChange = { answer = it; feedback = null },
+                            singleLine = true,
+                            label = { Text("Resposta secreta", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Novo PIN", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = { confirmPin = it; feedback = null },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentRed,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = if (parentalState.isLocked) {
+                                "Bloqueio parental ativo (conteúdo adulto oculto)."
+                            } else {
+                                "Conteúdo adulto temporariamente desbloqueado."
+                            },
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                        if (parentalState.isLocked) {
+                            OutlinedTextField(
+                                value = pin,
+                                onValueChange = { pin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                label = { Text("PIN para desbloquear temporariamente", color = TextSecondary) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = AccentRed,
+                                    unfocusedBorderColor = BorderSubtle,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                )
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (onUnlockTemp(pin.trim())) {
+                                            feedback = "Desbloqueado temporariamente."
+                                            isError = false
+                                        } else {
+                                            feedback = "PIN incorreto."
+                                            isError = true
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, BorderSubtle)
+                                ) {
+                                    Text("Desbloquear", color = Color.White, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val res = onSetEnabled(false, pin.trim())
+                                        feedback = res.exceptionOrNull()?.message ?: "Bloqueio parental desativado."
+                                        isError = res.isFailure
+                                    },
+                                    border = BorderStroke(1.dp, BorderSubtle)
+                                ) {
+                                    Text("Desativar PIN", color = TextSecondary, fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    onLockNow()
+                                    feedback = "Bloqueio reativado."
+                                    isError = false
+                                },
+                                border = BorderStroke(1.dp, BorderSubtle)
+                            ) {
+                                Text("Bloquear agora", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                if (feedback != null) {
+                    Text(
+                        text = feedback!!,
+                        color = if (isError) StatusOffline else StatusOnline,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when (mode) {
+                "SETUP" -> Button(
+                    onClick = {
+                        val res = onSetupPin(pin.trim(), confirmPin.trim(), question.trim(), answer.trim())
+                        feedback = res.exceptionOrNull()?.message ?: "PIN configurado com sucesso."
+                        isError = res.isFailure
+                        if (res.isSuccess) mode = "MANAGE"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                ) {
+                    Text("Salvar PIN", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                "CHANGE" -> Button(
+                    onClick = {
+                        val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
+                        feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
+                        isError = res.isFailure
+                        if (res.isSuccess) mode = "MANAGE"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                ) {
+                    Text("Alterar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                "RESET" -> Button(
+                    onClick = {
+                        val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
+                        feedback = res.exceptionOrNull()?.message ?: "PIN redefinido com sucesso."
+                        isError = res.isFailure
+                        if (res.isSuccess) mode = "MANAGE"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                ) {
+                    Text("Redefinir", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                else -> TextButton(onClick = onDismiss) {
+                    Text("Fechar", color = Color.White)
+                }
+            }
+        },
+        dismissButton = {
+            if (mode != "MANAGE") {
+                TextButton(onClick = onDismiss) {
+                    Text("Fechar", color = TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+@Composable
 private fun TvSideNavigationRail(
     currentSection: NavSection,
     onSelectSection: (NavSection) -> Unit,
@@ -463,14 +910,20 @@ private fun TvSideNavigationRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_webplay_logo),
-            contentDescription = "WEBPLAY",
+        Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(10.dp)),
-            contentScale = ContentScale.Crop
-        )
+                .clip(RoundedCornerShape(10.dp))
+                .background(AccentRed),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "WEBPLAY",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
@@ -592,10 +1045,6 @@ private fun WebplayBottomBar(
     }
 }
 
-// ============================================================================
-// TELA PRINCIPAL DE STREAMING (HOME / FILMES / SÉRIES)
-// ============================================================================
-
 @Composable
 private fun StreamingHomeScreen(
     section: NavSection,
@@ -608,7 +1057,6 @@ private fun StreamingHomeScreen(
     popularMovies: List<MediaItemEntity>,
     featuredSeries: List<MediaItemEntity>,
     continueWatchingItems: List<ContinueWatchingUiModel>,
-    favoriteKeys: Set<String>,
     isItemFavorited: (MediaItemEntity) -> Boolean,
     hideAdult: Boolean,
     onSelectServer: (Long?) -> Unit,
@@ -634,7 +1082,6 @@ private fun StreamingHomeScreen(
         modifier = Modifier.fillMaxSize().background(BgDeepBlack),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // 1. HERO BANNER CINEMATOGRÁFICO
         item(key = "hero_banner") {
             Box(modifier = Modifier.fillMaxWidth().height(430.dp)) {
                 if (featuredItem != null) {
@@ -654,11 +1101,20 @@ private fun StreamingHomeScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(24.dp)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_webplay_logo),
-                                contentDescription = "WEBPLAY",
-                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp))
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(AccentRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "WEBPLAY",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "WEBPLAY",
@@ -686,7 +1142,6 @@ private fun StreamingHomeScreen(
                     }
                 }
 
-                // Barra superior transparente com marca + Busca + Servidores
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -700,11 +1155,20 @@ private fun StreamingHomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_webplay_logo),
-                            contentDescription = "WEBPLAY",
-                            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(7.dp))
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(AccentRed),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "WEBPLAY",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = when (section) {
@@ -731,7 +1195,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 2. CONTINUAR ASSISTINDO (logo abaixo do banner principal, antes de categorias e demais seções)
         if (section == NavSection.HOME && continueWatchingItems.isNotEmpty()) {
             item(key = "continue_watching") {
                 Column(modifier = Modifier.padding(top = 14.dp)) {
@@ -763,7 +1226,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 3. FILTRO DE SERVIDORES & ACESSO RÁPIDO ÀS CATEGORIAS
         item(key = "server_filter_bar") {
             Column(modifier = Modifier.padding(top = 10.dp)) {
                 LazyRow(
@@ -805,7 +1267,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 4. TOP 10 POPULARES
         if (section == NavSection.HOME && popularMovies.size >= 3) {
             item(key = "top_10_section") {
                 TopTenCarousel(
@@ -816,7 +1277,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 5. ADICIONADOS RECENTEMENTE
         if (recentItems.isNotEmpty()) {
             item(key = "recent_section") {
                 SectionCarousel(
@@ -827,7 +1287,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 6. SÉRIES EM DESTAQUE
         if (section != NavSection.MOVIES && featuredSeries.isNotEmpty()) {
             item(key = "series_section") {
                 SectionCarousel(
@@ -838,7 +1297,6 @@ private fun StreamingHomeScreen(
             }
         }
 
-        // 7. CARROSSÉIS POR CATEGORIA (lazy preview + botão Ver Tudo)
         items(categories, key = { "cat_row_${it.category}" }) { catItem ->
             val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$hideAdult"
             val previewItems = categoryPreviews[previewKey].orEmpty()
@@ -888,7 +1346,6 @@ private fun HeroBannerContent(
             Box(modifier = Modifier.fillMaxSize().background(BgGraphite))
         }
 
-        // Vinheta cinematográfica inferior e lateral
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1153,7 +1610,6 @@ private fun TopTenPosterCard(
 private fun SectionCarousel(
     title: String,
     items: List<MediaItemEntity>,
-    isWideCard: Boolean = false,
     onOpenItem: (MediaItemEntity) -> Unit
 ) {
     Column(modifier = Modifier.padding(top = 20.dp)) {
@@ -1170,11 +1626,7 @@ private fun SectionCarousel(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(items, key = { "${title}_${it.compositeId}" }) { item ->
-                if (isWideCard) {
-                    WideContinueWatchingCard(item = item, onClick = { onOpenItem(item) })
-                } else {
-                    PosterMediaCard(item = item, onClick = { onOpenItem(item) })
-                }
+                PosterMediaCard(item = item, onClick = { onOpenItem(item) })
             }
         }
     }
@@ -1274,78 +1726,6 @@ private fun PosterMediaCard(
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun WideContinueWatchingCard(
-    item: MediaItemEntity,
-    onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, animationSpec = tween(150), label = "wideScale")
-
-    Column(
-        modifier = Modifier
-            .width(210.dp)
-            .scale(scale)
-            .clip(RoundedCornerShape(10.dp))
-            .background(BgGraphite)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) AccentRed else BorderSubtle,
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxWidth().height(118.dp).background(BgGraphiteLight),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!item.posterUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(item.posterUrl).crossfade(true).build(),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { MediaFallbackIcon(item.type) }
-                )
-            } else {
-                MediaFallbackIcon(item.type)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                    .border(1.5.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-            }
-
-            // Barra de progresso vermelha na base
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color.White.copy(alpha = 0.25f))
-            ) {
-                Box(modifier = Modifier.fillMaxWidth(0.45f).fillMaxHeight().background(AccentRed))
-            }
-        }
-        Text(
-            text = item.title,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         )
     }
 }
@@ -1514,10 +1894,6 @@ private fun ContinueWatchingCard(
     }
 }
 
-// ============================================================================
-// GRADE COMPLETA DE CATEGORIA COM PAGINAÇÃO, BUSCA E ORDENAÇÃO
-// ============================================================================
-
 @Composable
 private fun CategoryFullGridScreen(
     pageState: com.clica.webplay.ui.viewmodel.CategoryPageUiState,
@@ -1676,10 +2052,6 @@ private fun CategoryFullGridScreen(
     }
 }
 
-// ============================================================================
-// DETALHES DE MÍDIA (FILMES, SÉRIES E EPISÓDIOS) + SELETOR MULTI-SERVIDOR
-// ============================================================================
-
 @Composable
 private fun MediaDetailsScreen(
     mediaItem: MediaItemEntity,
@@ -1728,7 +2100,7 @@ private fun MediaDetailsScreen(
     val synopsis = remember(mediaItem, seriesState, vodState) {
         when (mediaItem.type) {
             MediaType.SERIES -> seriesState?.data?.synopsis
-            MediaType.MOVIE -> vodState?.data?.plot
+            MediaType.MOVIE -> vodState?.data?.synopsis
             else -> null
         }?.takeIf { it.isNotBlank() }
     }
@@ -1830,7 +2202,6 @@ private fun MediaDetailsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Para Filmes e Canais, exibe botão Assistir + Minha Lista. Para Séries, Minha Lista + seleção de episódios abaixo.
                 if (mediaItem.type != MediaType.SERIES) {
                     val resumeMs = watchHistory?.positionMs ?: 0L
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1904,7 +2275,6 @@ private fun MediaDetailsScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                // Seletor de Servidor / Fonte compatível
                 if (compatibleSources.isNotEmpty()) {
                     Text(
                         text = "Fonte / Servidor (${compatibleSources.size})",
@@ -1953,7 +2323,6 @@ private fun MediaDetailsScreen(
                     }
                 }
 
-                // Sinopse
                 if (synopsis != null) {
                     Spacer(Modifier.height(16.dp))
                     Text(
@@ -1971,7 +2340,6 @@ private fun MediaDetailsScreen(
                     )
                 }
 
-                // Temporadas e Episódios (para Séries)
                 if (mediaItem.type == MediaType.SERIES) {
                     Spacer(Modifier.height(20.dp))
                     Text(
@@ -2152,10 +2520,6 @@ private fun EpisodeRowCard(
     }
 }
 
-// ============================================================================
-// BUSCA INTELIGENTE GLOBAL (FILMES, SÉRIES E CANAIS)
-// ============================================================================
-
 @Composable
 private fun SmartSearchScreen(
     viewModel: WebplayMainViewModel,
@@ -2206,7 +2570,6 @@ private fun SmartSearchScreen(
             )
         }
 
-        // Filtros por tipo de mídia
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2286,10 +2649,6 @@ private fun SmartSearchScreen(
         }
     }
 }
-
-// ============================================================================
-// CANAIS AO VIVO AGRUPADOS POR CANAL LÓGICO + QUALIDADE (FHD / HD / SD)
-// ============================================================================
 
 @Composable
 private fun LiveChannelsScreen(
@@ -2533,10 +2892,6 @@ private fun LiveChannelRowCard(
     }
 }
 
-// ============================================================================
-// MINHA LISTA (FAVORITOS DEDUPLICADOS + FILTRO POR TIPO E BUSCA)
-// ============================================================================
-
 @Composable
 private fun MyListScreen(
     viewModel: WebplayMainViewModel,
@@ -2696,10 +3051,6 @@ private fun MyListScreen(
         }
     }
 }
-
-// ============================================================================
-// GERENCIAMENTO DE SERVIDORES + CONTROLE PARENTAL (PIN + RECUPERAÇÃO)
-// ============================================================================
 
 @Composable
 private fun ServersManagementScreen(
@@ -2908,7 +3259,6 @@ private fun ServersManagementScreen(
             }
         }
 
-        // Card de Controle Parental (PIN + Pergunta de Segurança)
         item {
             Spacer(Modifier.height(12.dp))
             Surface(
@@ -3123,10 +3473,6 @@ private fun ServerFormDialog(
     )
 }
 
-// ============================================================================
-// PLAYER EXOPLAYER (MEDIA3) COM MULTI-QUALIDADE, FALLBACK E CONTROLES TV/TOUCH
-// ============================================================================
-
 @OptIn(UnstableApi::class)
 @Composable
 private fun WebplayPlayerScreen(
@@ -3174,7 +3520,6 @@ private fun WebplayPlayerScreen(
         if (compatibleSources.isNotEmpty()) compatibleSources else listOf(initialSource)
     }
 
-    // Imersão total e orientação paisagem durante reprodução
     DisposableEffect(activity) {
         val prevOrientation = activity?.requestedOrientation
         val window = activity?.window
@@ -3199,12 +3544,7 @@ private fun WebplayPlayerScreen(
 
     val exoPlayer = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                3000,
-                15000,
-                1200,
-                2500
-            )
+            .setBufferDurationsMs(3000, 15000, 1200, 2500)
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
@@ -3231,7 +3571,6 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    // Carrega ou troca a URL de mídia no ExoPlayer
     LaunchedEffect(currentSource.streamUrl) {
         val url = currentSource.streamUrl.trim()
         if (url.isNotEmpty()) {
@@ -3249,7 +3588,6 @@ private fun WebplayPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    // Marca a fonte atual como estável/funcionando para eventual retorno automático
                     previousWorkingSource = currentSource
                     if (!isLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
@@ -3299,8 +3637,6 @@ private fun WebplayPlayerScreen(
                 val updatedFailedUrls = failedUrls + failedUrl
                 failedUrls = updatedFailedUrls
 
-                // Busca automática em cascata ao encontrar erro ou falha de conexão:
-                // Prioriza outras qualidades/servidores disponíveis para o conteúdo (canal ou VOD)
                 val nextFallback = availableQualitySources.firstOrNull {
                     it.isAvailable &&
                         it.streamUrl.isNotBlank() &&
@@ -3324,7 +3660,6 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    // Loop de progresso e salvamento periódico (a cada 10s para VOD/Séries)
     LaunchedEffect(exoPlayer, isLiveChannel, currentSource.serverId) {
         var ticksSinceSave = 0
         while (true) {
@@ -3344,7 +3679,6 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    // Auto-ocultar controles após 4.5s de inatividade
     LaunchedEffect(showControls, isPlaying, showQualitySheet, showAudioSheet) {
         if (showControls && isPlaying && !showQualitySheet && !showAudioSheet) {
             delay(4500L)
@@ -3443,7 +3777,6 @@ private fun WebplayPlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
-                // Barra superior: Voltar + Título + Qualidade + Áudio + Favorito
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3473,7 +3806,6 @@ private fun WebplayPlayerScreen(
                         )
                     }
 
-                    // Botão de troca manual de Qualidade / Fonte (especialmente útil em Canais Ao Vivo)
                     if (availableQualitySources.size > 1 || isLiveChannel) {
                         OutlinedButton(
                             onClick = { showQualitySheet = true },
@@ -3508,7 +3840,6 @@ private fun WebplayPlayerScreen(
                     }
                 }
 
-                // Controles centrais Play/Pause (e -10s / +10s para VOD/Séries)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3569,7 +3900,6 @@ private fun WebplayPlayerScreen(
                     }
                 }
 
-                // Barra inferior com timeline para Filmes e Séries
                 if (!isLiveChannel && durationMs > 0L) {
                     Column(
                         modifier = Modifier
@@ -3614,7 +3944,6 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    // Seletor de Qualidade / Fonte em tempo real
     if (showQualitySheet) {
         AlertDialog(
             onDismissRequest = { showQualitySheet = false },
@@ -3680,7 +4009,6 @@ private fun WebplayPlayerScreen(
         )
     }
 
-    // Seletor de Faixa de Áudio
     if (showAudioSheet && audioTracks.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showAudioSheet = false },
