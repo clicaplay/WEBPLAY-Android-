@@ -863,9 +863,10 @@ private fun TvSideNavigationRail(
             .width(84.dp)
             .fillMaxHeight()
             .background(BgGraphite)
-            .padding(vertical = 16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
