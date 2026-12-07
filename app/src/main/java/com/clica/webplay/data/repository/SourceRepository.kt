@@ -2,6 +2,8 @@ package com.clica.webplay.data.repository
 
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.IptvApiService
+import com.clica.webplay.data.remote.RemoteClientServer
+import kotlinx.coroutines.flow.first
 import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -186,6 +188,88 @@ class SourceRepository(
             }
         } catch (_: Throwable) {
         }
+    }
+
+
+    /**
+     * Sincroniza os servidores associados à conta WEBPLAY vindos do painel central com o Room local.
+     * - Atualiza credenciais/URL preservando o mesmo localServerId (mantendo histórico, favoritos e catálogo).
+     * - Quando um servidor é desassociado no painel, apenas desativa (isActive = false) sem apagar dados locais.
+     * - Desativa servidores de demonstração antigos ao autenticar uma conta real.
+     */
+    suspend fun syncManagedServersFromCentral(
+        remoteServers: List<RemoteClientServer>,
+        sessionManager: WebplaySessionManager,
+        triggerCatalogSync: Boolean = true
+    ): Int {
+        val existingServers = serverDao.observeAllServers().first()
+        val existingById = existingServers.associateBy { it.id }
+
+        // Desativa servidores demo antigos se existirem
+        existingServers.filter {
+            it.hostUrl.contains("demo1.webplay.local", ignoreCase = true) ||
+                it.hostUrl.contains("demo2.webplay.local", ignoreCase = true)
+        }.forEach { demo ->
+            if (demo.isActive) {
+                serverDao.setServerActive(demo.id, false)
+            }
+        }
+
+        val previousMap = sessionManager.getAssociationMap()
+        val newMap = mutableMapOf<Long, Long>()
+        val activeLocalIds = mutableSetOf<Long>()
+
+        for (remote in remoteServers) {
+            val mappedLocalId = previousMap[remote.associationId]
+            val existing = mappedLocalId?.let { existingById[it] }
+                ?: existingServers.firstOrNull {
+                    it.hostUrl.trimEnd('/').equals(remote.baseUrl.trimEnd('/'), ignoreCase = true) &&
+                        it.username.trim().equals(remote.username.trim(), ignoreCase = true)
+                }
+
+            val localId = if (existing != null) {
+                val updated = existing.copy(
+                    customName = remote.name,
+                    hostUrl = remote.baseUrl,
+                    username = remote.username,
+                    password = remote.password,
+                    isActive = true
+                )
+                serverDao.updateServer(updated)
+                existing.id
+            } else {
+                serverDao.insertServer(
+                    ServerEntity(
+                        customName = remote.name,
+                        hostUrl = remote.baseUrl,
+                        username = remote.username,
+                        password = remote.password,
+                        isActive = true,
+                        connectionStatus = ConnectionStatus.SYNCING
+                    )
+                )
+            }
+
+            if (remote.associationId > 0L) {
+                newMap[remote.associationId] = localId
+            }
+            activeLocalIds.add(localId)
+        }
+
+        // Servidores anteriormente gerenciados que foram desassociados no painel:
+        // apenas desativa sem apagar conteúdos locais, histórico ou favoritos.
+        previousMap.values.forEach { oldLocalId ->
+            if (oldLocalId !in activeLocalIds && existingById.containsKey(oldLocalId)) {
+                serverDao.setServerActive(oldLocalId, false)
+            }
+        }
+
+        sessionManager.saveAssociationMap(newMap)
+
+        if (triggerCatalogSync && activeLocalIds.isNotEmpty()) {
+            syncAllActiveServers()
+        }
+        return activeLocalIds.size
     }
 
     suspend fun seedDemoDataIfEmpty() {
