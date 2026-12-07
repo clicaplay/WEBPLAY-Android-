@@ -91,55 +91,6 @@ enum class NavSection(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun IntroSplashScreen(onFinished: () -> Unit) {
-    val scale by animateFloatAsState(
-        targetValue = 1.05f,
-        animationSpec = tween(durationMillis = 1400),
-        label = "introLogoScale"
-    )
-
-    LaunchedEffect(Unit) {
-        delay(1600L)
-        onFinished()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgDeepBlack),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.scale(scale)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AccentRed),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "WEBPLAY",
-                    tint = Color.White,
-                    modifier = Modifier.size(48.dp)
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "WEBPLAY",
-                color = Color.White,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 2.sp
-            )
-        }
-    }
-}
-
-@Composable
 fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -523,7 +474,7 @@ private fun AdultPinUnlockDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (parentalState.isConfigured) {
+                    text = if (parentalState.hasPin) {
                         "Digite o PIN parental para desbloquear o conteúdo."
                     } else {
                         "Conteúdo protegido. Configure um PIN na aba Servidores para gerenciar o bloqueio."
@@ -584,7 +535,7 @@ private fun ParentalControlSettingsDialog(
     onUnlockTemp: (String) -> Boolean,
     onLockNow: () -> Unit
 ) {
-    var mode by remember { mutableStateOf(if (parentalState.isConfigured) "MANAGE" else "SETUP") }
+    var mode by remember { mutableStateOf(if (parentalState.hasPin) "MANAGE" else "SETUP") }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
@@ -601,7 +552,7 @@ private fun ParentalControlSettingsDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (parentalState.isConfigured) {
+                if (parentalState.hasPin) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PremiumFilterPill(
                             text = "Status",
@@ -3212,14 +3163,14 @@ private fun ServersManagementScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = syncState.stageMessage,
+                            text = syncState.stage,
                             color = Color.White,
                             fontSize = 11.sp
                         )
-                    } else if (syncState?.lastError != null) {
+                    } else if (syncState?.errorMessage != null) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = syncState.lastError,
+                            text = syncState.errorMessage,
                             color = StatusOffline,
                             fontSize = 11.sp
                         )
@@ -3286,7 +3237,7 @@ private fun ServersManagementScreen(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = when {
-                                !parentalState.isConfigured -> "Não configurado — toque para definir PIN e recuperação"
+                                !parentalState.hasPin -> "Não configurado — toque para definir PIN e recuperação"
                                 parentalState.isLocked -> "Bloqueio ativo — conteúdo adulto oculto"
                                 else -> "Configurado e desbloqueado temporariamente"
                             },
