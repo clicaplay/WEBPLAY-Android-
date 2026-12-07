@@ -3110,7 +3110,7 @@ private fun ServersManagementScreen(
             item(key = "global_sync_banner") {
                 val activeSync = activeSyncEntries.firstOrNull()?.value
                 val bannerTitle = when {
-                    pendingNewServerName != null -> "Adicionando servidor "${pendingNewServerName}"..."
+                    pendingNewServerName != null -> "Adicionando servidor \"${pendingNewServerName}\"..."
                     activeSync != null -> activeSync.stage.ifBlank { "Carregando lista do servidor..." }
                     else -> "Sincronizando catálogo do servidor..."
                 }
