@@ -39,6 +39,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -3027,6 +3033,18 @@ private fun ServersManagementScreen(
     var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
     var serverToDelete by remember { mutableStateOf<ServerEntity?>(null) }
     var showParentalDialog by remember { mutableStateOf(false) }
+    var pendingNewServerName by remember { mutableStateOf<String?>(null) }
+
+    val activeSyncEntries = remember(syncProgressMap, servers) {
+        syncProgressMap.entries.filter { it.value.isSyncing }
+    }
+    val hasAnySyncing = activeSyncEntries.isNotEmpty() || servers.any { it.connectionStatus == ConnectionStatus.SYNCING }
+
+    LaunchedEffect(hasAnySyncing, servers.size) {
+        if (hasAnySyncing) {
+            pendingNewServerName = null
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -3083,6 +3101,62 @@ private fun ServersManagementScreen(
                         Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Novo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (pendingNewServerName != null || hasAnySyncing) {
+            item(key = "global_sync_banner") {
+                val activeSync = activeSyncEntries.firstOrNull()?.value
+                val bannerTitle = when {
+                    pendingNewServerName != null -> "Adicionando servidor "${pendingNewServerName}"..."
+                    activeSync != null -> activeSync.stage.ifBlank { "Carregando lista do servidor..." }
+                    else -> "Sincronizando catálogo do servidor..."
+                }
+                val bannerDetail = if (activeSync != null) {
+                    "Canais: ${activeSync.channelsReceived} • Filmes: ${activeSync.moviesReceived} • Séries: ${activeSync.seriesReceived}"
+                } else {
+                    "Aguarde, conectando e baixando a lista..."
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = AccentRed.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.65f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = AccentRed,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = bannerTitle,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = bannerDetail,
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                        )
                     }
                 }
             }
@@ -3154,7 +3228,7 @@ private fun ServersManagementScreen(
                         fontSize = 11.sp
                     )
 
-                    if (syncState != null && syncState.isSyncing) {
+                    if ((syncState != null && syncState.isSyncing) || srv.connectionStatus == ConnectionStatus.SYNCING) {
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(
                             color = AccentRed,
@@ -3163,10 +3237,18 @@ private fun ServersManagementScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = syncState.stage,
+                            text = syncState?.stage ?: "Carregando lista do servidor...",
                             color = Color.White,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        if (syncState != null && (syncState.channelsReceived > 0 || syncState.moviesReceived > 0 || syncState.seriesReceived > 0)) {
+                            Text(
+                                text = "Carregados: ${syncState.channelsReceived} canais • ${syncState.moviesReceived} filmes • ${syncState.seriesReceived} séries",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
                     } else if (syncState?.errorMessage != null) {
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -3269,6 +3351,7 @@ private fun ServersManagementScreen(
             },
             onSave = { name, host, user, pass ->
                 val currentEdit = editingServer
+                pendingNewServerName = name
                 if (currentEdit != null) {
                     onUpdateServer(currentEdit, name, host, user, pass)
                 } else {
@@ -3652,6 +3735,23 @@ private fun WebplayPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onPreviewKeyEvent { keyEvent ->
+                if (!showControls && !showQualitySheet && !showAudioSheet &&
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.DirectionCenter ||
+                        keyEvent.key == Key.Enter ||
+                        keyEvent.key == Key.NumPadEnter ||
+                        keyEvent.key == Key.DirectionUp ||
+                        keyEvent.key == Key.DirectionDown ||
+                        keyEvent.key == Key.DirectionLeft ||
+                        keyEvent.key == Key.DirectionRight)
+                ) {
+                    showControls = true
+                    true
+                } else {
+                    false
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -3907,23 +4007,52 @@ private fun WebplayPlayerScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     availableQualitySources.forEach { src ->
                         val active = src.streamUrl == currentSource.streamUrl
                         val qLabel = src.qualityLabel.ifBlank { "Padrão" }
+                        val itemInteraction = remember { MutableInteractionSource() }
+                        val isFocused by itemInteraction.collectIsFocusedAsState()
+                        val selectQualityAction: () -> Unit = {
+                            lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+                            statusNotice = null
+                            currentSource = src
+                            showQualitySheet = false
+                        }
                         Surface(
+                            onClick = selectQualityAction,
+                            interactionSource = itemInteraction,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                                    statusNotice = null
-                                    currentSource = src
-                                    showQualitySheet = false
+                                .onKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyUp &&
+                                        (event.key == Key.Enter ||
+                                            event.key == Key.DirectionCenter ||
+                                            event.key == Key.NumPadEnter)
+                                    ) {
+                                        selectQualityAction()
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 },
-                            color = if (active) AccentRed.copy(alpha = 0.24f) else BgGraphiteLight,
+                            color = when {
+                                isFocused -> AccentRed.copy(alpha = 0.40f)
+                                active -> AccentRed.copy(alpha = 0.24f)
+                                else -> BgGraphiteLight
+                            },
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (active) AccentRed else BorderSubtle)
+                            border = BorderStroke(
+                                width = if (isFocused) 2.dp else 1.dp,
+                                color = when {
+                                    isFocused -> Color.White
+                                    active -> AccentRed
+                                    else -> BorderSubtle
+                                }
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -3966,24 +4095,53 @@ private fun WebplayPlayerScreen(
             containerColor = BgGraphite,
             title = { Text("Faixa de Áudio", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     audioTracks.forEach { (label, override) ->
                         val isSel = label == selectedAudioLabel
+                        val itemInteraction = remember { MutableInteractionSource() }
+                        val isFocused by itemInteraction.collectIsFocusedAsState()
+                        val selectAudioAction: () -> Unit = {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setOverrideForType(override)
+                                .build()
+                            selectedAudioLabel = label
+                            showAudioSheet = false
+                        }
                         Surface(
+                            onClick = selectAudioAction,
+                            interactionSource = itemInteraction,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                        .buildUpon()
-                                        .setOverrideForType(override)
-                                        .build()
-                                    selectedAudioLabel = label
-                                    showAudioSheet = false
+                                .onKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyUp &&
+                                        (event.key == Key.Enter ||
+                                            event.key == Key.DirectionCenter ||
+                                            event.key == Key.NumPadEnter)
+                                    ) {
+                                        selectAudioAction()
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 },
-                            color = if (isSel) AccentRed.copy(alpha = 0.24f) else BgGraphiteLight,
+                            color = when {
+                                isFocused -> AccentRed.copy(alpha = 0.40f)
+                                isSel -> AccentRed.copy(alpha = 0.24f)
+                                else -> BgGraphiteLight
+                            },
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (isSel) AccentRed else BorderSubtle)
+                            border = BorderStroke(
+                                width = if (isFocused) 2.dp else 1.dp,
+                                color = when {
+                                    isFocused -> Color.White
+                                    isSel -> AccentRed
+                                    else -> BorderSubtle
+                                }
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
