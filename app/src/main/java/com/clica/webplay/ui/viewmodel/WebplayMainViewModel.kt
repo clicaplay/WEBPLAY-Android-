@@ -9,6 +9,8 @@ import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
+import com.clica.webplay.data.remote.CentralApiException
+import com.clica.webplay.data.remote.WebplayCentralApiService
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +68,20 @@ data class SeriesInfoUiState(
     val errorMessage: String? = null
 )
 
+
+data class AuthUiState(
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class ActivationUiState(
+    val isLoading: Boolean = false,
+    val code: String? = null,
+    val status: String = "idle",
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
 data class VodInfoUiState(
     val isLoading: Boolean = false,
     val data: VodInfoResult? = null,
@@ -75,8 +91,19 @@ data class VodInfoUiState(
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class WebplayMainViewModel(
     private val repository: SourceRepository,
-    private val parentalManager: ParentalControlManager
+    private val parentalManager: ParentalControlManager,
+    private val sessionManager: WebplaySessionManager
 ) : ViewModel() {
+
+    private val centralApi = WebplayCentralApiService()
+
+    val sessionState: StateFlow<WebplaySessionState> = sessionManager.state
+
+    private val _authUiState = MutableStateFlow(AuthUiState())
+    val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
+
+    private val _activationUiState = MutableStateFlow(ActivationUiState())
+    val activationUiState: StateFlow<ActivationUiState> = _activationUiState.asStateFlow()
 
     private val apiService = IptvApiService()
 
@@ -109,8 +136,10 @@ class WebplayMainViewModel(
 
     init {
         viewModelScope.launch {
-            repository.seedDemoDataIfEmpty()
             repository.backfillClassificationIfNeeded()
+            if (sessionManager.getToken() != null) {
+                refreshCentralSessionAndServers(syncCatalog = false)
+            }
         }
         viewModelScope.launch {
             parentalState.map { it.isLocked }.distinctUntilChanged().collect {
@@ -241,6 +270,176 @@ class WebplayMainViewModel(
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FavoritesUiState())
+
+
+    fun loginWithWebplay(login: String, password: String) {
+        if (_authUiState.value.isLoading) return
+        _authUiState.value = AuthUiState(isLoading = true, errorMessage = null)
+        sessionManager.clearRevokedMessage()
+
+        viewModelScope.launch {
+            try {
+                val res = centralApi.login(
+                    login = login,
+                    password = password,
+                    deviceUid = sessionManager.getOrCreateDeviceUid(),
+                    deviceName = sessionManager.getDeviceName(),
+                    deviceType = sessionManager.getDeviceType(),
+                    appVersion = sessionManager.getAppVersion()
+                )
+                sessionManager.saveSession(
+                    token = res.token,
+                    tokenExpiresAt = res.expiresAt,
+                    deviceId = res.deviceId,
+                    clientId = res.client.id,
+                    clientName = res.client.name,
+                    clientLogin = res.client.login,
+                    clientStatus = res.client.status,
+                    clientExpiresAt = res.client.expiresAt
+                )
+                _authUiState.value = AuthUiState(isLoading = false, errorMessage = null)
+                val count = repository.syncManagedServersFromCentral(res.servers, sessionManager, triggerCatalogSync = true)
+                sessionManager.setLastSyncMessage("$count servidor(es) sincronizado(s) com o painel.")
+                _categoryPreviews.value = emptyMap()
+            } catch (e: CentralApiException) {
+                _authUiState.value = AuthUiState(isLoading = false, errorMessage = e.message)
+            } catch (e: Throwable) {
+                _authUiState.value = AuthUiState(isLoading = false, errorMessage = e.message ?: "Erro ao autenticar.")
+            }
+        }
+    }
+
+    fun requestActivationCode() {
+        if (_activationUiState.value.isLoading) return
+        _activationUiState.value = ActivationUiState(isLoading = true, status = "loading")
+        sessionManager.clearRevokedMessage()
+
+        viewModelScope.launch {
+            try {
+                val res = centralApi.requestActivationCode(
+                    deviceUid = sessionManager.getOrCreateDeviceUid(),
+                    deviceName = sessionManager.getDeviceName(),
+                    deviceType = sessionManager.getDeviceType(),
+                    appVersion = sessionManager.getAppVersion()
+                )
+                _activationUiState.value = ActivationUiState(
+                    isLoading = false,
+                    code = res.code,
+                    status = res.status,
+                    statusMessage = null,
+                    errorMessage = null
+                )
+            } catch (e: CentralApiException) {
+                _activationUiState.value = ActivationUiState(
+                    isLoading = false,
+                    status = "error",
+                    errorMessage = e.message
+                )
+            } catch (e: Throwable) {
+                _activationUiState.value = ActivationUiState(
+                    isLoading = false,
+                    status = "error",
+                    errorMessage = e.message ?: "Não foi possível gerar código."
+                )
+            }
+        }
+    }
+
+    fun pollActivationStatus() {
+        val code = _activationUiState.value.code?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            try {
+                val res = centralApi.checkActivationStatus(
+                    code = code,
+                    deviceUid = sessionManager.getOrCreateDeviceUid()
+                )
+                if (res.status == "activated" && res.auth != null) {
+                    val auth = res.auth
+                    sessionManager.saveSession(
+                        token = auth.token,
+                        tokenExpiresAt = auth.expiresAt,
+                        deviceId = auth.deviceId,
+                        clientId = auth.client.id,
+                        clientName = auth.client.name,
+                        clientLogin = auth.client.login,
+                        clientStatus = auth.client.status,
+                        clientExpiresAt = auth.client.expiresAt
+                    )
+                    _activationUiState.value = ActivationUiState()
+                    val count = repository.syncManagedServersFromCentral(auth.servers, sessionManager, triggerCatalogSync = true)
+                    sessionManager.setLastSyncMessage("$count servidor(es) ativado(s) pelo painel.")
+                    _categoryPreviews.value = emptyMap()
+                } else if (res.status in setOf("expired", "cancelled", "used")) {
+                    _activationUiState.update {
+                        it.copy(
+                            status = res.status,
+                            statusMessage = res.message ?: "Código expirado ou cancelado. Gere um novo código."
+                        )
+                    }
+                }
+            } catch (e: CentralApiException) {
+                if (e.httpCode == 404 || e.httpCode == 403) {
+                    _activationUiState.update {
+                        it.copy(status = "error", errorMessage = e.message)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Erro temporário de rede durante polling: tenta novamente no próximo ciclo
+            }
+        }
+    }
+
+    fun refreshCentralSessionAndServers(syncCatalog: Boolean = true) {
+        val token = sessionManager.getToken() ?: return
+        viewModelScope.launch {
+            try {
+                sessionManager.setLastSyncMessage("Sincronizando configurações com o painel...")
+                val profile = centralApi.fetchClientProfile(token)
+                sessionManager.updateClientProfile(
+                    clientName = profile.name,
+                    clientLogin = profile.login,
+                    clientStatus = profile.status,
+                    clientExpiresAt = profile.expiresAt
+                )
+                runCatching {
+                    centralApi.registerDevice(
+                        token = token,
+                        deviceName = sessionManager.getDeviceName(),
+                        deviceType = sessionManager.getDeviceType(),
+                        appVersion = sessionManager.getAppVersion()
+                    )
+                }
+                val remoteServers = centralApi.fetchClientServers(token)
+                val count = repository.syncManagedServersFromCentral(
+                    remoteServers = remoteServers,
+                    sessionManager = sessionManager,
+                    triggerCatalogSync = syncCatalog
+                )
+                sessionManager.setLastSyncMessage("Painel sincronizado ($count servidor(es) ativo(s)).")
+                _categoryPreviews.value = emptyMap()
+            } catch (e: CentralApiException) {
+                if (e.isSessionInvalid) {
+                    sessionManager.clearSession(revokedReason = e.message)
+                } else {
+                    sessionManager.setLastSyncMessage(e.message)
+                }
+            } catch (_: Throwable) {
+                sessionManager.setLastSyncMessage("Modo offline — usando servidores locais salvos.")
+            }
+        }
+    }
+
+    fun logoutWebplay() {
+        val token = sessionManager.getToken()
+        viewModelScope.launch {
+            if (!token.isNullOrBlank()) {
+                centralApi.logout(token)
+            }
+            sessionManager.clearSession(revokedReason = null)
+            _authUiState.value = AuthUiState()
+            _activationUiState.value = ActivationUiState()
+        }
+    }
 
     fun setupParentalPin(
         pin: String,
@@ -775,10 +974,11 @@ class WebplayMainViewModel(
 
 class WebplayViewModelFactory(
     private val repository: SourceRepository,
-    private val parentalManager: ParentalControlManager
+    private val parentalManager: ParentalControlManager,
+    private val sessionManager: WebplaySessionManager
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return WebplayMainViewModel(repository, parentalManager) as T
+        return WebplayMainViewModel(repository, parentalManager, sessionManager) as T
     }
 }
