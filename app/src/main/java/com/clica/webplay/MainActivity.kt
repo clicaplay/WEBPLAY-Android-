@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -13,8 +14,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.clica.webplay.data.local.ParentalControlManager
 import com.clica.webplay.data.local.WebplayDatabase
+import com.clica.webplay.data.local.WebplaySessionManager
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.ui.screens.IntroSplashScreen
+import com.clica.webplay.ui.screens.WebplayAuthScreen
 import com.clica.webplay.ui.screens.WebplayRootApp
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import com.clica.webplay.ui.viewmodel.WebplayViewModelFactory
@@ -36,6 +39,7 @@ class MainActivity : ComponentActivity() {
             favoriteDao = db.favoriteDao()
         )
         val parentalManager = ParentalControlManager(applicationContext)
+        val sessionManager = WebplaySessionManager(applicationContext)
 
         setContent {
             MaterialTheme(
@@ -52,18 +56,25 @@ class MainActivity : ComponentActivity() {
             ) {
                 var showIntro by rememberSaveable { mutableStateOf(!introPlayedInSession) }
                 val vm: WebplayMainViewModel = viewModel(
-                    factory = WebplayViewModelFactory(repository, parentalManager)
+                    factory = WebplayViewModelFactory(repository, parentalManager, sessionManager)
                 )
+                val sessionState by vm.sessionState.collectAsState()
 
-                if (showIntro) {
-                    IntroSplashScreen(
-                        onFinished = {
-                            introPlayedInSession = true
-                            showIntro = false
-                        }
-                    )
-                } else {
-                    WebplayRootApp(viewModel = vm)
+                when {
+                    showIntro -> {
+                        IntroSplashScreen(
+                            onFinished = {
+                                introPlayedInSession = true
+                                showIntro = false
+                            }
+                        )
+                    }
+                    !sessionState.isAuthenticated -> {
+                        WebplayAuthScreen(viewModel = vm)
+                    }
+                    else -> {
+                        WebplayRootApp(viewModel = vm)
+                    }
                 }
             }
         }
