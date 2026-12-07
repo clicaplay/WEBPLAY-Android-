@@ -243,11 +243,15 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         when (currentSection) {
                             NavSection.SERVERS -> {
                                 val syncMap by viewModel.syncProgressMap.collectAsState()
+                                val sessionState by viewModel.sessionState.collectAsState()
                                 ServersManagementScreen(
                                     servers = state.servers,
                                     syncProgressMap = syncMap,
                                     totalCatalogCount = state.totalCatalogCount,
                                     parentalState = parentalState,
+                                    sessionState = sessionState,
+                                    onSyncCentralPanel = { viewModel.refreshCentralSessionAndServers(syncCatalog = true) },
+                                    onLogoutAccount = { viewModel.logoutWebplay() },
                                     onAddServer = viewModel::addServer,
                                     onUpdateServer = viewModel::updateServer,
                                     onToggleActive = viewModel::toggleServerActive,
@@ -3016,6 +3020,9 @@ private fun ServersManagementScreen(
     syncProgressMap: Map<Long, SyncProgressState>,
     totalCatalogCount: Int,
     parentalState: ParentalControlState,
+    sessionState: WebplaySessionState,
+    onSyncCentralPanel: () -> Unit,
+    onLogoutAccount: () -> Unit,
     onAddServer: (String, String, String, String) -> Unit,
     onUpdateServer: (ServerEntity, String, String, String, String) -> Unit,
     onToggleActive: (ServerEntity, Boolean) -> Unit,
@@ -3102,6 +3109,76 @@ private fun ServersManagementScreen(
                         Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Novo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (sessionState.isAuthenticated) {
+            item(key = "central_account_card") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = BgGraphite,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.55f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Conta WEBPLAY: ${sessionState.clientName.ifBlank { sessionState.clientLogin }}",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Login: ${sessionState.clientLogin} • ${sessionState.deviceName}",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                if (!sessionState.clientExpiresAt.isNullOrBlank()) {
+                                    Text(
+                                        text = "Vencimento: ${sessionState.clientExpiresAt}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (!sessionState.lastSyncMessage.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = sessionState.lastSyncMessage!!,
+                                        color = StatusOnline,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onSyncCentralPanel,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.CloudSync, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sincronizar Painel", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onLogoutAccount,
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Sair da Conta", color = StatusOffline, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
