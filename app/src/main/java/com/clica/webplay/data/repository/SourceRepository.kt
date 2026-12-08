@@ -179,7 +179,8 @@ class SourceRepository(
     val mediaDao: MediaDao,
     val watchHistoryDao: WatchHistoryDao,
     val favoriteDao: FavoriteDao,
-    private val apiService: IptvApiService = IptvApiService()
+    private val apiService: IptvApiService = IptvApiService(),
+    private val epgRepository: EpgRepository? = null
 ) {
     val syncProgressMap: StateFlow<Map<Long, SyncProgressState>> = WebplaySyncBus.syncProgressMap
     val globalSyncBanner: StateFlow<GlobalSyncBannerState> = WebplaySyncBus.bannerState
@@ -278,7 +279,10 @@ class SourceRepository(
                     )
                 },
                 // Atualização incremental segura: não apaga os itens antigos antes de validar e gravar os novos
-                clearBeforeWrite = false
+                clearBeforeWrite = false,
+                onEpgChannelLinks = { links ->
+                    epgRepository?.saveChannelLinks(links)
+                }
             )
 
             val stored = mediaDao.countByServer(server.id)
@@ -307,6 +311,7 @@ class SourceRepository(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            runCatching { epgRepository?.ensureServerAutoEpgSource(server) }
             syncManager?.recordSyncCompleted(
                 timestampMs = System.currentTimeMillis(),
                 message = "Servidor ${server.customName} atualizado"
