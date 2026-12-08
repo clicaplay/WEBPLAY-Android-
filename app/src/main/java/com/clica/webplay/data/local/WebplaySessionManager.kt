@@ -136,7 +136,7 @@ class WebplaySessionManager(context: Context) {
             .putString(KEY_CLIENT_STATUS, clientStatus)
             .putString(KEY_CLIENT_EXPIRES_AT, clientExpiresAt)
             .apply()
-        _state.value = loadInitialState()
+        _state.value = loadInitialState(lastSyncMessage = _state.value.lastSyncMessage)
     }
 
     fun setLastSyncMessage(message: String?) {
@@ -198,7 +198,7 @@ class WebplaySessionManager(context: Context) {
         prefs.edit().putString(KEY_ASSOC_MAP, obj.toString()).apply()
     }
 
-    private fun loadInitialState(): WebplaySessionState {
+    private fun loadInitialState(lastSyncMessage: String? = null): WebplaySessionState {
         val token = getToken()
         return WebplaySessionState(
             isAuthenticated = !token.isNullOrBlank(),
@@ -213,7 +213,7 @@ class WebplaySessionManager(context: Context) {
             deviceType = getDeviceType(),
             appVersion = getAppVersion(),
             tokenExpiresAt = prefs.getString(KEY_TOKEN_EXPIRES_AT, null),
-            lastSyncMessage = _state.value.lastSyncMessage,
+            lastSyncMessage = lastSyncMessage,
             sessionRevokedMessage = prefs.getString(KEY_REVOKED_MSG, null)
         )
     }
