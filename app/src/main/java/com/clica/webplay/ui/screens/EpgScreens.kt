@@ -644,6 +644,9 @@ fun EpgSettingsSection(
     epgSyncState: EpgSyncUiState,
     epgTestResult: EpgTestResult?,
     servers: List<ServerEntity>,
+    epgFrequency: EpgSyncFrequency,
+    nextEpgSyncTimestamp: Long?,
+    onSelectEpgFrequency: (EpgSyncFrequency) -> Unit,
     onSaveSource: (Long, String, String, Long?) -> Unit,
     onDeleteSource: (Long) -> Unit,
     onSyncSource: (Long) -> Unit,
@@ -726,6 +729,35 @@ fun EpgSettingsSection(
                     }
                 }
             }
+
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Atualização automática do EPG em segundo plano:",
+                color = EpgTextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(EpgSyncFrequency.entries, key = { it.key }) { freq ->
+                    EpgPillButton(
+                        text = freq.label,
+                        selected = epgFrequency == freq,
+                        onClick = { onSelectEpgFrequency(freq) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = if (epgFrequency == EpgSyncFrequency.MANUAL) {
+                    "Próxima atualização automática do EPG: Desativada"
+                } else {
+                    "Próxima atualização automática do EPG: ${CatalogSyncManager.formatTimestamp(nextEpgSyncTimestamp)}"
+                },
+                color = EpgTextSecondary,
+                fontSize = 11.sp
+            )
 
             if (epgSyncState.isSyncing) {
                 Spacer(Modifier.height(10.dp))
