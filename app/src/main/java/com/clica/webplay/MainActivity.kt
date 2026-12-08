@@ -15,7 +15,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.clica.webplay.data.local.CatalogSyncManager
 import com.clica.webplay.data.local.ParentalControlManager
 import com.clica.webplay.data.local.WebplayDatabase
+import com.clica.webplay.data.local.WebplayEpgDatabase
 import com.clica.webplay.data.local.WebplaySessionManager
+import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.ui.screens.IntroSplashScreen
 import com.clica.webplay.ui.screens.WebplayAuthScreen
@@ -33,11 +35,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val db = WebplayDatabase.getInstance(applicationContext)
+        val epgDb = WebplayEpgDatabase.getInstance(applicationContext)
+        val epgRepository = EpgRepository(epgDb.epgDao())
         val repository = SourceRepository(
             serverDao = db.serverDao(),
             mediaDao = db.mediaDao(),
             watchHistoryDao = db.watchHistoryDao(),
-            favoriteDao = db.favoriteDao()
+            favoriteDao = db.favoriteDao(),
+            epgRepository = epgRepository
         )
         val parentalManager = ParentalControlManager(applicationContext)
         val sessionManager = WebplaySessionManager(applicationContext)
@@ -58,7 +63,13 @@ class MainActivity : ComponentActivity() {
             ) {
                 var showIntro by rememberSaveable { mutableStateOf(!introPlayedInSession) }
                 val vm: WebplayMainViewModel = viewModel(
-                    factory = WebplayViewModelFactory(repository, parentalManager, sessionManager, syncManager)
+                    factory = WebplayViewModelFactory(
+                        repository = repository,
+                        parentalManager = parentalManager,
+                        sessionManager = sessionManager,
+                        syncManager = syncManager,
+                        epgRepository = epgRepository
+                    )
                 )
                 val sessionState by vm.sessionState.collectAsState()
 
