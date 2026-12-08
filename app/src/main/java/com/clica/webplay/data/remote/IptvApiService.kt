@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -23,6 +25,26 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+
+enum class SyncMediaPhase(val label: String) {
+    IDLE("Aguardando"),
+    AUTHENTICATING("Autenticando"),
+    CATEGORIES("Categorias"),
+    LIVE_CHANNELS("Canais"),
+    MOVIES("Filmes"),
+    SERIES("Séries"),
+    COMPLETED("Concluído"),
+    ERROR("Erro")
+}
+
+data class DetailedSyncProgress(
+    val stage: String,
+    val phase: SyncMediaPhase,
+    val channelsCount: Int,
+    val moviesCount: Int,
+    val seriesCount: Int,
+    val progressPercent: Float? = null
+)
 
 data class SyncCatalogSummary(
     val moviesCount: Int,
@@ -96,16 +118,39 @@ class IptvApiService {
         server: ServerEntity,
         onClearType: suspend (MediaType) -> Unit,
         onBatch: suspend (List<MediaItemEntity>) -> Unit,
-        onProgress: (stage: String, channels: Int, movies: Int, series: Int) -> Unit
+        onProgress: (stage: String, channels: Int, movies: Int, series: Int) -> Unit,
+        onDetailedProgress: ((DetailedSyncProgress) -> Unit)? = null,
+        clearBeforeWrite: Boolean = false
     ): SyncCatalogSummary = withContext(Dispatchers.IO) {
         clearError(server.id)
+        fun emitProgress(
+            stage: String,
+            phase: SyncMediaPhase,
+            channels: Int,
+            movies: Int,
+            series: Int,
+            progressPercent: Float? = null
+        ) {
+            onProgress(stage, channels, movies, series)
+            onDetailedProgress?.invoke(
+                DetailedSyncProgress(
+                    stage = stage,
+                    phase = phase,
+                    channelsCount = channels,
+                    moviesCount = movies,
+                    seriesCount = series,
+                    progressPercent = progressPercent
+                )
+            )
+        }
+
         try {
             val cleanHost = resolveCleanHost(server.hostUrl)
             val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
             val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
             val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
 
-            onProgress("Autenticando no servidor...", 0, 0, 0)
+            emitProgress("Autenticando no servidor...", SyncMediaPhase.AUTHENTICATING, 0, 0, 0, null)
             val authText = fetchSmallText(baseUrl)
             val authObj = JSONObject(authText)
             val userInfo = authObj.optJSONObject("user_info")
@@ -119,7 +164,7 @@ class IptvApiService {
                 throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
             }
 
-            onProgress("Carregando categorias...", 0, 0, 0)
+            emitProgress("Carregando categorias...", SyncMediaPhase.CATEGORIES, 0, 0, 0, null)
             val liveCategories = fetchCategoryMap("$baseUrl&action=get_live_categories")
             val vodCategories = fetchCategoryMap("$baseUrl&action=get_vod_categories")
             val seriesCategories = fetchCategoryMap("$baseUrl&action=get_series_categories")
@@ -128,8 +173,8 @@ class IptvApiService {
             var moviesCount = 0
             var seriesCount = 0
 
-            // 1. TV ao Vivo (100% dos registros em blocos)
-            onProgress("Sincronizando TV ao Vivo...", channelsCount, moviesCount, seriesCount)
+            // 1. TV ao Vivo (upsert incremental em blocos de 500 — não apaga dados anteriores em caso de falha)
+            emitProgress("Atualizando canais...", SyncMediaPhase.LIVE_CHANNELS, channelsCount, moviesCount, seriesCount, null)
             channelsCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_live_streams",
                 serverId = server.id,
@@ -138,16 +183,17 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.LIVE_CHANNEL,
                 categoryMap = liveCategories,
-                onClearType = { onClearType(MediaType.LIVE_CHANNEL) },
-                onBatch = { batch ->
+                onClearType = { if (clearBeforeWrite) onClearType(MediaType.LIVE_CHANNEL) },
+                onBatch = { batch, pct ->
                     onBatch(batch)
                     channelsCount += batch.size
-                    onProgress("Sincronizando TV ao Vivo ($channelsCount)...", channelsCount, moviesCount, seriesCount)
+                    val combinedPct = pct?.let { (it * 0.33f).coerceIn(0f, 0.33f) }
+                    emitProgress("Atualizando canais ($channelsCount)...", SyncMediaPhase.LIVE_CHANNELS, channelsCount, moviesCount, seriesCount, combinedPct)
                 }
             )
 
-            // 2. Filmes VOD (100% dos registros em blocos)
-            onProgress("Sincronizando Filmes...", channelsCount, moviesCount, seriesCount)
+            // 2. Filmes VOD
+            emitProgress("Atualizando filmes...", SyncMediaPhase.MOVIES, channelsCount, moviesCount, seriesCount, null)
             moviesCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_vod_streams",
                 serverId = server.id,
@@ -156,16 +202,17 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.MOVIE,
                 categoryMap = vodCategories,
-                onClearType = { onClearType(MediaType.MOVIE) },
-                onBatch = { batch ->
+                onClearType = { if (clearBeforeWrite) onClearType(MediaType.MOVIE) },
+                onBatch = { batch, pct ->
                     onBatch(batch)
                     moviesCount += batch.size
-                    onProgress("Sincronizando Filmes ($moviesCount)...", channelsCount, moviesCount, seriesCount)
+                    val combinedPct = pct?.let { (0.33f + it * 0.34f).coerceIn(0.33f, 0.67f) }
+                    emitProgress("Atualizando filmes ($moviesCount)...", SyncMediaPhase.MOVIES, channelsCount, moviesCount, seriesCount, combinedPct)
                 }
             )
 
-            // 3. Séries (100% dos registros em blocos)
-            onProgress("Sincronizando Séries...", channelsCount, moviesCount, seriesCount)
+            // 3. Séries
+            emitProgress("Atualizando séries...", SyncMediaPhase.SERIES, channelsCount, moviesCount, seriesCount, null)
             seriesCount = streamCategoryWithRetry(
                 urlStr = "$baseUrl&action=get_series",
                 serverId = server.id,
@@ -174,19 +221,20 @@ class IptvApiService {
                 encPass = encPass,
                 type = MediaType.SERIES,
                 categoryMap = seriesCategories,
-                onClearType = { onClearType(MediaType.SERIES) },
-                onBatch = { batch ->
+                onClearType = { if (clearBeforeWrite) onClearType(MediaType.SERIES) },
+                onBatch = { batch, pct ->
                     onBatch(batch)
                     seriesCount += batch.size
-                    onProgress("Sincronizando Séries ($seriesCount)...", channelsCount, moviesCount, seriesCount)
+                    val combinedPct = pct?.let { (0.67f + it * 0.33f).coerceIn(0.67f, 0.99f) }
+                    emitProgress("Atualizando séries ($seriesCount)...", SyncMediaPhase.SERIES, channelsCount, moviesCount, seriesCount, combinedPct)
                 }
             )
 
             if (channelsCount == 0 && moviesCount == 0 && seriesCount == 0) {
-                throw IllegalStateException("Login Active, mas 0 itens retornados nas listas.")
+                throw IllegalStateException("Login ativo, mas nenhum item foi retornado pelo servidor.")
             }
 
-            onProgress("Concluído", channelsCount, moviesCount, seriesCount)
+            emitProgress("Lista atualizada com sucesso", SyncMediaPhase.COMPLETED, channelsCount, moviesCount, seriesCount, 1.0f)
             SyncCatalogSummary(moviesCount, seriesCount, channelsCount)
         } catch (e: Throwable) {
             val msg = e.message ?: e.javaClass.simpleName
@@ -393,7 +441,7 @@ class IptvApiService {
         type: MediaType,
         categoryMap: Map<String, String>,
         onClearType: suspend () -> Unit,
-        onBatch: suspend (List<MediaItemEntity>) -> Unit
+        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit
     ): Int {
         var attempt = 0
         while (attempt < 2) {
@@ -424,7 +472,7 @@ class IptvApiService {
         type: MediaType,
         categoryMap: Map<String, String>,
         onClearType: suspend () -> Unit,
-        onBatch: suspend (List<MediaItemEntity>) -> Unit
+        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit
     ): Int {
         var totalCount = 0
         var conn: HttpURLConnection? = null
@@ -435,13 +483,23 @@ class IptvApiService {
             conn = openWithFallbackUserAgents(urlStr)
             if (conn.responseCode !in 200..299) return 0
 
+            val contentLength = conn.contentLengthLong
+            val countingStream = CountingInputStream(conn.inputStream)
+            fun currentByteProgress(): Float? {
+                return if (contentLength > 0L) {
+                    (countingStream.bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+            }
+
             val defaultCat = when (type) {
                 MediaType.LIVE_CHANNEL -> "TV ao Vivo"
                 MediaType.MOVIE -> "Filmes"
                 MediaType.SERIES -> "Séries"
             }
 
-            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
+            JsonReader(InputStreamReader(countingStream, "UTF-8")).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return 0
                 // Só limpa os registros antigos desse tipo após confirmar resposta válida do servidor
@@ -540,18 +598,18 @@ class IptvApiService {
                     totalCount++
 
                     if (batchBuffer.size >= batchSize) {
-                        onBatch(batchBuffer.toList())
+                        onBatch(batchBuffer.toList(), currentByteProgress())
                         batchBuffer.clear()
                     }
                 }
                 if (batchBuffer.isNotEmpty()) {
-                    onBatch(batchBuffer.toList())
+                    onBatch(batchBuffer.toList(), if (contentLength > 0L) 1f else null)
                     batchBuffer.clear()
                 }
             }
         } catch (_: Throwable) {
             if (batchBuffer.isNotEmpty()) {
-                try { onBatch(batchBuffer.toList()) } catch (_: Throwable) {}
+                try { onBatch(batchBuffer.toList(), null) } catch (_: Throwable) {}
                 batchBuffer.clear()
             }
         } finally {
@@ -682,6 +740,24 @@ class IptvApiService {
             }
         }
         return conn
+    }
+
+    private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+        @Volatile
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val r = super.read()
+            if (r != -1) bytesRead++
+            return r
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) bytesRead += count
+            return count
+        }
     }
 
     companion object {
