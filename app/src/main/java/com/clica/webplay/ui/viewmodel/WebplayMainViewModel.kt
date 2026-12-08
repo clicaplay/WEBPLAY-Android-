@@ -11,7 +11,9 @@ import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.remote.CentralApiException
 import com.clica.webplay.data.remote.WebplayCentralApiService
+import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SourceRepository
+import com.clica.webplay.data.repository.WebplaySyncBus
 import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -92,8 +94,12 @@ data class VodInfoUiState(
 class WebplayMainViewModel(
     private val repository: SourceRepository,
     private val parentalManager: ParentalControlManager,
-    private val sessionManager: WebplaySessionManager
+    private val sessionManager: WebplaySessionManager,
+    private val syncManager: CatalogSyncManager
 ) : ViewModel() {
+
+    val syncSettingsState: StateFlow<CatalogSyncSettingsState> = syncManager.state
+    val globalSyncBanner: StateFlow<GlobalSyncBannerState> = repository.globalSyncBanner
 
     private val centralApi = WebplayCentralApiService()
 
@@ -136,6 +142,7 @@ class WebplayMainViewModel(
 
     init {
         viewModelScope.launch {
+            syncManager.ensureScheduledIfNeeded()
             repository.backfillClassificationIfNeeded()
             if (sessionManager.getToken() != null) {
                 refreshCentralSessionAndServers(syncCatalog = false)
@@ -298,7 +305,7 @@ class WebplayMainViewModel(
                     clientExpiresAt = res.client.expiresAt
                 )
                 _authUiState.value = AuthUiState(isLoading = false, errorMessage = null)
-                val count = repository.syncManagedServersFromCentral(res.servers, sessionManager, triggerCatalogSync = true)
+                val count = repository.syncManagedServersFromCentral(res.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
                 sessionManager.setLastSyncMessage("$count servidor(es) sincronizado(s) com o painel.")
                 _categoryPreviews.value = emptyMap()
             } catch (e: CentralApiException) {
@@ -366,7 +373,7 @@ class WebplayMainViewModel(
                         clientExpiresAt = auth.client.expiresAt
                     )
                     _activationUiState.value = ActivationUiState()
-                    val count = repository.syncManagedServersFromCentral(auth.servers, sessionManager, triggerCatalogSync = true)
+                    val count = repository.syncManagedServersFromCentral(auth.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
                     sessionManager.setLastSyncMessage("$count servidor(es) ativado(s) pelo painel.")
                     _categoryPreviews.value = emptyMap()
                 } else if (res.status in setOf("expired", "cancelled", "used")) {
@@ -413,7 +420,8 @@ class WebplayMainViewModel(
                 val count = repository.syncManagedServersFromCentral(
                     remoteServers = remoteServers,
                     sessionManager = sessionManager,
-                    triggerCatalogSync = syncCatalog
+                    triggerCatalogSync = syncCatalog,
+                    syncManager = syncManager
                 )
                 sessionManager.setLastSyncMessage("Painel sincronizado ($count servidor(es) ativo(s)).")
                 _categoryPreviews.value = emptyMap()
@@ -900,16 +908,39 @@ class WebplayMainViewModel(
         }
     }
 
+    fun updateAutoSyncFrequency(frequency: SyncFrequency) {
+        syncManager.setFrequency(frequency)
+    }
+
+    fun updateSyncWifiOnly(wifiOnly: Boolean) {
+        syncManager.setWifiOnly(wifiOnly)
+    }
+
+    fun dismissSyncBanner() {
+        WebplaySyncBus.dismissBanner()
+    }
+
+    fun triggerManualFullSync() {
+        if (WebplaySyncBus.hasAnyActiveSync()) return
+        if (sessionManager.getToken() != null) {
+            refreshCentralSessionAndServers(syncCatalog = true)
+        } else {
+            refreshAllActiveServers()
+        }
+    }
+
     fun refreshServer(server: ServerEntity) {
+        if (WebplaySyncBus.isServerSyncing(server.id)) return
         viewModelScope.launch {
-            repository.syncSingleServer(server)
+            repository.syncSingleServer(server, syncManager = syncManager)
             _categoryPreviews.value = emptyMap()
         }
     }
 
     fun refreshAllActiveServers() {
+        if (WebplaySyncBus.hasAnyActiveSync()) return
         viewModelScope.launch {
-            repository.syncAllActiveServers()
+            repository.syncAllActiveServers(syncManager = syncManager)
             _categoryPreviews.value = emptyMap()
         }
     }
@@ -975,10 +1006,11 @@ class WebplayMainViewModel(
 class WebplayViewModelFactory(
     private val repository: SourceRepository,
     private val parentalManager: ParentalControlManager,
-    private val sessionManager: WebplaySessionManager
+    private val sessionManager: WebplaySessionManager,
+    private val syncManager: CatalogSyncManager
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return WebplayMainViewModel(repository, parentalManager, sessionManager) as T
+        return WebplayMainViewModel(repository, parentalManager, sessionManager, syncManager) as T
     }
 }
