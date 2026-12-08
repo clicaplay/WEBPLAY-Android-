@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.clica.webplay.data.local.CatalogSyncManager
 import com.clica.webplay.data.local.ParentalControlManager
 import com.clica.webplay.data.local.WebplayDatabase
 import com.clica.webplay.data.local.WebplaySessionManager
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
         )
         val parentalManager = ParentalControlManager(applicationContext)
         val sessionManager = WebplaySessionManager(applicationContext)
+        val syncManager = CatalogSyncManager(applicationContext)
 
         setContent {
             MaterialTheme(
@@ -56,7 +58,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 var showIntro by rememberSaveable { mutableStateOf(!introPlayedInSession) }
                 val vm: WebplayMainViewModel = viewModel(
-                    factory = WebplayViewModelFactory(repository, parentalManager, sessionManager)
+                    factory = WebplayViewModelFactory(repository, parentalManager, sessionManager, syncManager)
                 )
                 val sessionState by vm.sessionState.collectAsState()
 
