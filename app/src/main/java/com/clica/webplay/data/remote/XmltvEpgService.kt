@@ -1,0 +1,455 @@
+package com.clica.webplay.data.remote
+
+import android.util.Xml
+import com.clica.webplay.data.local.EpgChannelMetaEntity
+import com.clica.webplay.data.local.EpgProgramEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.text.Normalizer
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.zip.GZIPInputStream
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+data class EpgTestResult(
+    val success: Boolean,
+    val message: String,
+    val responseMs: Long,
+    val isGzip: Boolean = false
+)
+
+data class EpgParseSummary(
+    val channelsCount: Int,
+    val programsCount: Int
+)
+
+data class M3uEpgAttributes(
+    val tvgId: String,
+    val tvgName: String,
+    val tvgChno: String
+)
+
+/**
+ * Serviço de download e parse em streaming de fontes XMLTV (.xml e .xml.gz).
+ * - Usa XmlPullParser direto do stream para baixo consumo de RAM em Android TVs.
+ * - Detecta GZIP automaticamente pelos magic bytes (0x1F 0x8B).
+ * - Converte corretamente fusos horários XMLTV (+0000, -0300, UTC, etc.) para UTC millis.
+ */
+class XmltvEpgService {
+
+    suspend fun testConnection(rawUrl: String): EpgTestResult = withContext(Dispatchers.IO) {
+        val urlStr = rawUrl.trim()
+        if (urlStr.isBlank()) {
+            return@withContext EpgTestResult(false, "Informe uma URL XMLTV válida.", 0L)
+        }
+        val start = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openWithFallback(urlStr, readTimeoutMs = 20_000)
+            val code = conn.responseCode
+            val elapsed = System.currentTimeMillis() - start
+            if (code !in 200..299) {
+                return@withContext EpgTestResult(false, "Servidor retornou HTTP $code.", elapsed)
+            }
+
+            val (stream, isGzip) = wrapIfGzip(conn.inputStream, urlStr)
+            stream.use { input ->
+                val parser = Xml.newPullParser()
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                parser.setInput(input, "UTF-8")
+
+                var foundTvRoot = false
+                var sampleChannels = 0
+                var samplePrograms = 0
+                var event = parser.eventType
+                var inspectedTags = 0
+
+                while (event != XmlPullParser.END_DOCUMENT && inspectedTags < 1500) {
+                    if (event == XmlPullParser.START_TAG) {
+                        inspectedTags++
+                        when (parser.name.lowercase(Locale.US)) {
+                            "tv" -> foundTvRoot = true
+                            "channel" -> sampleChannels++
+                            "programme" -> samplePrograms++
+                        }
+                        if (foundTvRoot && (samplePrograms >= 5 || sampleChannels >= 20)) {
+                            break
+                        }
+                    }
+                    event = parser.next()
+                }
+
+                if (!foundTvRoot) {
+                    return@withContext EpgTestResult(
+                        false,
+                        "A URL respondeu HTTP $code, mas não contém um XMLTV válido (tag <tv> ausente).",
+                        elapsed,
+                        isGzip
+                    )
+                }
+
+                val formatLabel = if (isGzip) "XMLTV GZIP (.xml.gz)" else "XMLTV (.xml)"
+                return@withContext EpgTestResult(
+                    true,
+                    "Conexão OK ($formatLabel • ${elapsed} ms)",
+                    elapsed,
+                    isGzip
+                )
+            }
+        } catch (e: Throwable) {
+            val elapsed = System.currentTimeMillis() - start
+            EpgTestResult(
+                false,
+                "Falha ao conectar: ${e.message ?: e.javaClass.simpleName}",
+                elapsed
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun streamParseXmltv(
+        sourceId: Long,
+        rawUrl: String,
+        syncRunId: Long,
+        onChannelBatch: suspend (List<EpgChannelMetaEntity>) -> Unit,
+        onProgramBatch: suspend (List<EpgProgramEntity>) -> Unit,
+        onProgress: (channels: Int, programs: Int) -> Unit = { _, _ -> }
+    ): EpgParseSummary = withContext(Dispatchers.IO) {
+        val urlStr = rawUrl.trim()
+        var conn: HttpURLConnection? = null
+        val channelBatch = ArrayList<EpgChannelMetaEntity>(300)
+        val programBatch = ArrayList<EpgProgramEntity>(500)
+        var channelsCount = 0
+        var programsCount = 0
+
+        val nowMs = System.currentTimeMillis()
+        // Mantém programas das últimas 2 horas até 7 dias à frente para otimizar armazenamento e RAM
+        val minEndMs = nowMs - 2L * 3600_000L
+        val maxStartMs = nowMs + 7L * 24L * 3600_000L
+
+        try {
+            conn = openWithFallback(urlStr, readTimeoutMs = 120_000)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("Servidor EPG retornou HTTP $code")
+            }
+
+            val (stream, _) = wrapIfGzip(conn.inputStream, urlStr)
+            stream.use { input ->
+                val parser = Xml.newPullParser()
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                parser.setInput(input, "UTF-8")
+
+                var event = parser.eventType
+                var insideChannel = false
+                var insideProgramme = false
+
+                var chId = ""
+                var chName = ""
+                var chNumber = ""
+                var chIcon: String? = null
+
+                var progChannelId = ""
+                var progStartMs = 0L
+                var progEndMs = 0L
+                var progTitle = ""
+                var progDesc: String? = null
+                var progCat: String? = null
+
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            val tag = parser.name?.lowercase(Locale.US).orEmpty()
+                            when {
+                                tag == "channel" -> {
+                                    insideChannel = true
+                                    chId = parser.getAttributeValue(null, "id")?.trim().orEmpty()
+                                    chName = ""
+                                    chNumber = ""
+                                    chIcon = null
+                                }
+                                insideChannel && tag == "display-name" -> {
+                                    val text = safeNextText(parser).trim()
+                                    if (text.isNotBlank()) {
+                                        if (text.all { it.isDigit() } && chNumber.isBlank()) {
+                                            chNumber = text
+                                        } else if (chName.isBlank()) {
+                                            chName = text
+                                        }
+                                    }
+                                }
+                                insideChannel && tag == "icon" -> {
+                                    if (chIcon.isNullOrBlank()) {
+                                        chIcon = parser.getAttributeValue(null, "src")?.trim()?.takeIf { it.isNotBlank() }
+                                    }
+                                }
+                                tag == "programme" -> {
+                                    insideProgramme = true
+                                    progChannelId = parser.getAttributeValue(null, "channel")?.trim().orEmpty()
+                                    progStartMs = parseXmltvTimestamp(parser.getAttributeValue(null, "start"))
+                                    progEndMs = parseXmltvTimestamp(parser.getAttributeValue(null, "stop"))
+                                    progTitle = ""
+                                    progDesc = null
+                                    progCat = null
+                                }
+                                insideProgramme && tag == "title" -> {
+                                    if (progTitle.isBlank()) {
+                                        progTitle = safeNextText(parser).trim()
+                                    }
+                                }
+                                insideProgramme && tag == "desc" -> {
+                                    if (progDesc.isNullOrBlank()) {
+                                        progDesc = safeNextText(parser).trim().takeIf { it.isNotBlank() }
+                                    }
+                                }
+                                insideProgramme && tag == "category" -> {
+                                    if (progCat.isNullOrBlank()) {
+                                        progCat = safeNextText(parser).trim().takeIf { it.isNotBlank() }
+                                    }
+                                }
+                            }
+                        }
+
+                        XmlPullParser.END_TAG -> {
+                            val tag = parser.name?.lowercase(Locale.US).orEmpty()
+                            if (tag == "channel" && insideChannel) {
+                                insideChannel = false
+                                if (chId.isNotBlank()) {
+                                    val finalDisplay = chName.ifBlank { chId }
+                                    channelBatch.add(
+                                        EpgChannelMetaEntity(
+                                            sourceId = sourceId,
+                                            xmltvChannelId = chId,
+                                            normalizedId = normalizeId(chId),
+                                            displayName = finalDisplay,
+                                            normalizedName = normalizeName(finalDisplay),
+                                            channelNumber = chNumber,
+                                            iconUrl = chIcon,
+                                            syncRunId = syncRunId
+                                        )
+                                    )
+                                    channelsCount++
+                                    if (channelBatch.size >= 300) {
+                                        onChannelBatch(channelBatch.toList())
+                                        channelBatch.clear()
+                                        onProgress(channelsCount, programsCount)
+                                    }
+                                }
+                            } else if (tag == "programme" && insideProgramme) {
+                                insideProgramme = false
+                                if (progChannelId.isNotBlank() &&
+                                    progTitle.isNotBlank() &&
+                                    progStartMs > 0L &&
+                                    progEndMs > progStartMs &&
+                                    progEndMs >= minEndMs &&
+                                    progStartMs <= maxStartMs
+                                ) {
+                                    programBatch.add(
+                                        EpgProgramEntity(
+                                            sourceId = sourceId,
+                                            xmltvChannelId = progChannelId,
+                                            normalizedChannelId = normalizeId(progChannelId),
+                                            title = progTitle,
+                                            description = progDesc,
+                                            category = progCat,
+                                            startTimeMs = progStartMs,
+                                            endTimeMs = progEndMs,
+                                            syncRunId = syncRunId
+                                        )
+                                    )
+                                    programsCount++
+                                    if (programBatch.size >= 500) {
+                                        onProgramBatch(programBatch.toList())
+                                        programBatch.clear()
+                                        onProgress(channelsCount, programsCount)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+
+                if (channelBatch.isNotEmpty()) {
+                    onChannelBatch(channelBatch.toList())
+                    channelBatch.clear()
+                }
+                if (programBatch.isNotEmpty()) {
+                    onProgramBatch(programBatch.toList())
+                    programBatch.clear()
+                }
+                onProgress(channelsCount, programsCount)
+            }
+
+            if (channelsCount == 0 && programsCount == 0) {
+                throw IllegalStateException("O arquivo XMLTV não retornou nenhum canal ou programa válido.")
+            }
+            EpgParseSummary(channelsCount, programsCount)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun safeNextText(parser: XmlPullParser): String {
+        return try {
+            parser.nextText().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun wrapIfGzip(rawStream: InputStream, urlStr: String): Pair<InputStream, Boolean> {
+        val buffered = BufferedInputStream(rawStream, 16 * 1024)
+        buffered.mark(4)
+        val b1 = buffered.read()
+        val b2 = buffered.read()
+        buffered.reset()
+        val isGzipMagic = (b1 == 0x1F && b2 == 0x8B)
+        return if (isGzipMagic || urlStr.endsWith(".gz", ignoreCase = true)) {
+            if (isGzipMagic) GZIPInputStream(buffered) to true else buffered to false
+        } else {
+            buffered to false
+        }
+    }
+
+    private fun openWithFallback(urlStr: String, readTimeoutMs: Int): HttpURLConnection {
+        val agents = listOf(
+            "IPTVSmartersPro",
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        )
+        var lastConn: HttpURLConnection? = null
+        for (ua in agents) {
+            val conn = openFollowingRedirects(urlStr, ua, 5, readTimeoutMs)
+            if (conn.responseCode in 200..299) return conn
+            lastConn?.disconnect()
+            lastConn = conn
+        }
+        return lastConn ?: throw IllegalStateException("Não foi possível abrir conexão EPG.")
+    }
+
+    private fun openFollowingRedirects(
+        urlStr: String,
+        userAgent: String,
+        redirectsLeft: Int,
+        readTimeoutMs: Int
+    ): HttpURLConnection {
+        val url = URL(urlStr)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = readTimeoutMs
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept", "application/xml, text/xml, application/gzip, */*")
+        }
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = trustAllSocketFactory
+            conn.setHostnameVerifier { _, _ -> true }
+        }
+        val code = conn.responseCode
+        if (code in 301..308 && redirectsLeft > 0) {
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (!location.isNullOrBlank()) {
+                val resolved = URL(url, location).toString()
+                return openFollowingRedirects(resolved, userAgent, redirectsLeft - 1, readTimeoutMs)
+            }
+        }
+        return conn
+    }
+
+    companion object {
+        private val XMLTV_REGEX = Regex(
+            "^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})?(?:\\s*([+-]\\d{2}:?\\d{2}|Z|UTC|GMT))?$"
+        )
+
+        /**
+         * Converte datas XMLTV (ex.: "20261208180000 -0300", "20261208210000 +0000", "20261208210000")
+         * para timestamp UTC em milissegundos, garantindo exibição correta no fuso local do aparelho.
+         */
+        fun parseXmltvTimestamp(raw: String?): Long {
+            val input = raw?.trim().orEmpty()
+            if (input.isBlank()) return 0L
+            val match = XMLTV_REGEX.matchEntire(input) ?: return 0L
+
+            val year = match.groupValues[1].toIntOrNull() ?: return 0L
+            val month = (match.groupValues[2].toIntOrNull() ?: return 0L) - 1
+            val day = match.groupValues[3].toIntOrNull() ?: return 0L
+            val hour = match.groupValues[4].toIntOrNull() ?: return 0L
+            val minute = match.groupValues[5].toIntOrNull() ?: return 0L
+            val second = match.groupValues[6].toIntOrNull() ?: 0
+            val tzRaw = match.groupValues[7].trim()
+
+            val tz = when {
+                tzRaw.isBlank() -> TimeZone.getTimeZone("UTC")
+                tzRaw.equals("Z", true) || tzRaw.equals("UTC", true) || tzRaw.equals("GMT", true) ->
+                    TimeZone.getTimeZone("UTC")
+                tzRaw.startsWith("+") || tzRaw.startsWith("-") -> {
+                    val normalizedOffset = if (tzRaw.contains(":")) tzRaw else {
+                        tzRaw.substring(0, 3) + ":" + tzRaw.substring(3)
+                    }
+                    TimeZone.getTimeZone("GMT$normalizedOffset")
+                }
+                else -> TimeZone.getTimeZone("UTC")
+            }
+
+            return Calendar.getInstance(tz).apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, second)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        fun normalizeId(raw: String): String = raw.trim().lowercase(Locale.US)
+
+        fun normalizeName(raw: String): String {
+            return Normalizer.normalize(raw.lowercase(Locale.US).trim(), Normalizer.Form.NFD)
+                .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+                .replace("[^a-z0-9\\s]".toRegex(), " ")
+                .replace("\\s+".toRegex(), " ")
+                .trim()
+        }
+
+        /**
+         * Extrai tvg-id, tvg-name e tvg-chno de linhas #EXTINF de listas M3U.
+         */
+        fun parseM3uChannelAttributes(extinfLine: String): M3uEpgAttributes {
+            fun extractAttr(attrName: String): String {
+                val regex = Regex("""$attrName\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+                return regex.find(extinfLine)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            }
+            return M3uEpgAttributes(
+                tvgId = extractAttr("tvg-id"),
+                tvgName = extractAttr("tvg-name"),
+                tvgChno = extractAttr("tvg-chno")
+            )
+        }
+
+        private val trustAllSocketFactory by lazy {
+            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            SSLContext.getInstance("TLS").apply {
+                init(null, trustAll, SecureRandom())
+            }.socketFactory
+        }
+    }
+}
