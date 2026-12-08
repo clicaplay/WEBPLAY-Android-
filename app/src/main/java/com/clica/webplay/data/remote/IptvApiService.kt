@@ -2,6 +2,7 @@ package com.clica.webplay.data.remote
 
 import android.util.JsonReader
 import android.util.JsonToken
+import com.clica.webplay.data.local.EpgChannelLinkEntity
 import com.clica.webplay.data.local.MediaItemEntity
 import com.clica.webplay.data.local.MediaType
 import com.clica.webplay.data.local.ServerEntity
@@ -120,7 +121,8 @@ class IptvApiService {
         onBatch: suspend (List<MediaItemEntity>) -> Unit,
         onProgress: (stage: String, channels: Int, movies: Int, series: Int) -> Unit,
         onDetailedProgress: ((DetailedSyncProgress) -> Unit)? = null,
-        clearBeforeWrite: Boolean = false
+        clearBeforeWrite: Boolean = false,
+        onEpgChannelLinks: (suspend (List<EpgChannelLinkEntity>) -> Unit)? = null
     ): SyncCatalogSummary = withContext(Dispatchers.IO) {
         clearError(server.id)
         fun emitProgress(
@@ -189,7 +191,8 @@ class IptvApiService {
                     channelsCount += batch.size
                     val combinedPct = pct?.let { (it * 0.33f).coerceIn(0f, 0.33f) }
                     emitProgress("Atualizando canais ($channelsCount)...", SyncMediaPhase.LIVE_CHANNELS, channelsCount, moviesCount, seriesCount, combinedPct)
-                }
+                },
+                onEpgLinksBatch = onEpgChannelLinks
             )
 
             // 2. Filmes VOD
@@ -441,7 +444,8 @@ class IptvApiService {
         type: MediaType,
         categoryMap: Map<String, String>,
         onClearType: suspend () -> Unit,
-        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit
+        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit,
+        onEpgLinksBatch: (suspend (List<EpgChannelLinkEntity>) -> Unit)? = null
     ): Int {
         var attempt = 0
         while (attempt < 2) {
@@ -455,7 +459,8 @@ class IptvApiService {
                 type = type,
                 categoryMap = categoryMap,
                 onClearType = onClearType,
-                onBatch = onBatch
+                onBatch = onBatch,
+                onEpgLinksBatch = onEpgLinksBatch
             )
             if (count > 0 || attempt >= 2) return count
             delay(800)
@@ -472,12 +477,14 @@ class IptvApiService {
         type: MediaType,
         categoryMap: Map<String, String>,
         onClearType: suspend () -> Unit,
-        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit
+        onBatch: suspend (List<MediaItemEntity>, Float?) -> Unit,
+        onEpgLinksBatch: (suspend (List<EpgChannelLinkEntity>) -> Unit)? = null
     ): Int {
         var totalCount = 0
         var conn: HttpURLConnection? = null
         val batchSize = 500
         val batchBuffer = ArrayList<MediaItemEntity>(batchSize)
+        val epgLinksBuffer = ArrayList<EpgChannelLinkEntity>(batchSize)
 
         try {
             conn = openWithFallbackUserAgents(urlStr)
@@ -519,6 +526,8 @@ class IptvApiService {
                     var categoryName = ""
                     var icon: String? = null
                     var apiAdultFlag: String? = null
+                    var epgChannelId = ""
+                    var channelNum = ""
 
                     reader.beginObject()
                     while (reader.hasNext()) {
@@ -536,6 +545,8 @@ class IptvApiService {
                             "category_id" -> categoryId = readAsString(reader)
                             "category_name" -> categoryName = readAsString(reader)
                             "is_adult" -> apiAdultFlag = readAsString(reader)
+                            "epg_channel_id" -> epgChannelId = readAsString(reader).trim()
+                            "num" -> channelNum = readAsString(reader).trim()
                             "stream_icon", "cover" -> {
                                 val raw = readAsString(reader).trim()
                                 if (raw.isNotBlank() && raw != "null") {
@@ -575,9 +586,27 @@ class IptvApiService {
                         ContentClassifier.analyzeLiveChannel(finalName)
                     } else null
 
+                    val compositeIdVal = "${serverId}_${prefix}_$finalId"
+                    if (type == MediaType.LIVE_CHANNEL && onEpgLinksBatch != null) {
+                        val cleanEpgId = if (epgChannelId.equals("null", true)) "" else XmltvEpgService.normalizeId(epgChannelId)
+                        val cleanChno = if (channelNum.equals("null", true)) "" else channelNum
+                        val cleanTvgName = XmltvEpgService.normalizeName(channelAnalysis?.displayName?.ifBlank { finalName } ?: finalName)
+                        if (cleanEpgId.isNotBlank() || cleanTvgName.isNotBlank() || cleanChno.isNotBlank()) {
+                            epgLinksBuffer.add(
+                                EpgChannelLinkEntity(
+                                    compositeId = compositeIdVal,
+                                    serverId = serverId,
+                                    epgChannelId = cleanEpgId,
+                                    tvgName = cleanTvgName,
+                                    tvgChno = cleanChno
+                                )
+                            )
+                        }
+                    }
+
                     batchBuffer.add(
                         MediaItemEntity(
-                            compositeId = "${serverId}_${prefix}_$finalId",
+                            compositeId = compositeIdVal,
                             serverId = serverId,
                             remoteStreamId = finalId,
                             title = finalName,
@@ -600,17 +629,29 @@ class IptvApiService {
                     if (batchBuffer.size >= batchSize) {
                         onBatch(batchBuffer.toList(), currentByteProgress())
                         batchBuffer.clear()
+                        if (epgLinksBuffer.isNotEmpty()) {
+                            onEpgLinksBatch?.invoke(epgLinksBuffer.toList())
+                            epgLinksBuffer.clear()
+                        }
                     }
                 }
                 if (batchBuffer.isNotEmpty()) {
                     onBatch(batchBuffer.toList(), if (contentLength > 0L) 1f else null)
                     batchBuffer.clear()
                 }
+                if (epgLinksBuffer.isNotEmpty()) {
+                    onEpgLinksBatch?.invoke(epgLinksBuffer.toList())
+                    epgLinksBuffer.clear()
+                }
             }
         } catch (_: Throwable) {
             if (batchBuffer.isNotEmpty()) {
                 try { onBatch(batchBuffer.toList(), null) } catch (_: Throwable) {}
                 batchBuffer.clear()
+            }
+            if (epgLinksBuffer.isNotEmpty()) {
+                try { onEpgLinksBatch?.invoke(epgLinksBuffer.toList()) } catch (_: Throwable) {}
+                epgLinksBuffer.clear()
             }
         } finally {
             conn?.disconnect()
