@@ -10,7 +10,11 @@ import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.remote.CentralApiException
+import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.WebplayCentralApiService
+import com.clica.webplay.data.repository.ChannelEpgNowNext
+import com.clica.webplay.data.repository.EpgRepository
+import com.clica.webplay.data.repository.EpgSyncUiState
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.repository.WebplaySyncBus
@@ -95,8 +99,20 @@ class WebplayMainViewModel(
     private val repository: SourceRepository,
     private val parentalManager: ParentalControlManager,
     private val sessionManager: WebplaySessionManager,
-    private val syncManager: CatalogSyncManager
+    private val syncManager: CatalogSyncManager,
+    private val epgRepository: EpgRepository
 ) : ViewModel() {
+
+    val epgSources: StateFlow<List<EpgSourceEntity>> = epgRepository.sourcesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val epgSyncState: StateFlow<EpgSyncUiState> = epgRepository.epgSyncState
+
+    private val _epgTestResult = MutableStateFlow<EpgTestResult?>(null)
+    val epgTestResult: StateFlow<EpgTestResult?> = _epgTestResult.asStateFlow()
+
+    private val _epgNowNextMap = MutableStateFlow<Map<String, ChannelEpgNowNext>>(emptyMap())
+    val epgNowNextMap: StateFlow<Map<String, ChannelEpgNowNext>> = _epgNowNextMap.asStateFlow()
 
     val syncSettingsState: StateFlow<CatalogSyncSettingsState> = syncManager.state
     val globalSyncBanner: StateFlow<GlobalSyncBannerState> = repository.globalSyncBanner
@@ -908,6 +924,97 @@ class WebplayMainViewModel(
         }
     }
 
+
+    // --- Métodos de EPG (Guia Eletrônico de Programação) ---
+
+    fun testEpgSourceUrl(url: String) {
+        viewModelScope.launch {
+            _epgTestResult.value = EpgTestResult(false, "Testando conexão XMLTV...", 0L)
+            _epgTestResult.value = epgRepository.testSourceUrl(url)
+        }
+    }
+
+    fun clearEpgTestResult() {
+        _epgTestResult.value = null
+    }
+
+    fun saveEpgSource(
+        id: Long = 0L,
+        name: String,
+        url: String,
+        serverId: Long?,
+        syncAfterSave: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val savedId = epgRepository.addOrUpdateSource(
+                id = id,
+                name = name,
+                url = url,
+                serverId = serverId
+            )
+            if (syncAfterSave) {
+                epgRepository.syncSingleSource(savedId)
+            }
+        }
+    }
+
+    fun deleteEpgSource(sourceId: Long) {
+        viewModelScope.launch {
+            epgRepository.deleteSource(sourceId)
+            _epgNowNextMap.value = emptyMap()
+        }
+    }
+
+    fun syncSingleEpgSource(sourceId: Long) {
+        viewModelScope.launch {
+            epgRepository.syncSingleSource(sourceId)
+            _epgNowNextMap.value = emptyMap()
+        }
+    }
+
+    fun syncAllEpgSources() {
+        viewModelScope.launch {
+            epgRepository.syncAllEnabledSources(minIntervalMs = 0L)
+            _epgNowNextMap.value = emptyMap()
+        }
+    }
+
+    fun registerServerAutoEpg(server: ServerEntity) {
+        viewModelScope.launch {
+            val id = epgRepository.ensureServerAutoEpgSource(server)
+            if (id != null) {
+                epgRepository.syncSingleSource(id)
+                _epgNowNextMap.value = emptyMap()
+            }
+        }
+    }
+
+    fun loadEpgForChannels(channels: List<MediaItemEntity>) {
+        if (channels.isEmpty()) return
+        viewModelScope.launch {
+            val resolved = epgRepository.getNowAndNextBatch(channels)
+            _epgNowNextMap.value = _epgNowNextMap.value + resolved
+        }
+    }
+
+    suspend fun getChannelEpgNowNext(channel: MediaItemEntity): ChannelEpgNowNext {
+        val result = epgRepository.getNowAndNext(channel)
+        _epgNowNextMap.value = _epgNowNextMap.value + (channel.compositeId to result)
+        return result
+    }
+
+    suspend fun loadGuideProgramsForChannels(
+        channels: List<MediaItemEntity>,
+        windowStartMs: Long,
+        windowEndMs: Long
+    ): Map<String, List<EpgProgramEntity>> {
+        return epgRepository.getGuideProgramsForChannels(channels, windowStartMs, windowEndMs)
+    }
+
+    suspend fun getAvailableGuideDays(): Int {
+        return epgRepository.getAvailableGuideHorizonDays()
+    }
+
     fun updateAutoSyncFrequency(frequency: SyncFrequency) {
         syncManager.setFrequency(frequency)
     }
@@ -1007,10 +1114,11 @@ class WebplayViewModelFactory(
     private val repository: SourceRepository,
     private val parentalManager: ParentalControlManager,
     private val sessionManager: WebplaySessionManager,
-    private val syncManager: CatalogSyncManager
+    private val syncManager: CatalogSyncManager,
+    private val epgRepository: EpgRepository
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return WebplayMainViewModel(repository, parentalManager, sessionManager, syncManager) as T
+        return WebplayMainViewModel(repository, parentalManager, sessionManager, syncManager, epgRepository) as T
     }
 }
