@@ -163,6 +163,7 @@ class WebplayMainViewModel(
             if (sessionManager.getToken() != null) {
                 refreshCentralSessionAndServers(syncCatalog = false)
             }
+            syncEpgInBackgroundIfStale()
         }
         viewModelScope.launch {
             parentalState.map { it.isLocked }.distinctUntilChanged().collect {
@@ -323,6 +324,7 @@ class WebplayMainViewModel(
                 _authUiState.value = AuthUiState(isLoading = false, errorMessage = null)
                 val count = repository.syncManagedServersFromCentral(res.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
                 sessionManager.setLastSyncMessage("$count servidor(es) sincronizado(s) com o painel.")
+                syncEpgInBackgroundIfStale()
                 _categoryPreviews.value = emptyMap()
             } catch (e: CentralApiException) {
                 _authUiState.value = AuthUiState(isLoading = false, errorMessage = e.message)
@@ -391,6 +393,7 @@ class WebplayMainViewModel(
                     _activationUiState.value = ActivationUiState()
                     val count = repository.syncManagedServersFromCentral(auth.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
                     sessionManager.setLastSyncMessage("$count servidor(es) ativado(s) pelo painel.")
+                syncEpgInBackgroundIfStale()
                     _categoryPreviews.value = emptyMap()
                 } else if (res.status in setOf("expired", "cancelled", "used")) {
                     _activationUiState.update {
@@ -965,16 +968,48 @@ class WebplayMainViewModel(
         }
     }
 
+    fun updateEpgAutoSyncFrequency(frequency: EpgSyncFrequency) {
+        syncManager.setEpgFrequency(frequency)
+    }
+
+    /**
+     * Atualiza o EPG silenciosamente em segundo plano ao abrir o app caso esteja vazio ou vencido.
+     */
+    fun syncEpgInBackgroundIfStale() {
+        val epgFreq = syncManager.state.value.epgFrequency
+        if (epgFreq == EpgSyncFrequency.MANUAL) return
+        val intervalMs = (epgFreq.intervalHours ?: 12L) * 3600_000L
+
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val activeServers = repository.serverDao.getActiveServersSync()
+                for (srv in activeServers) {
+                    runCatching { epgRepository.ensureServerAutoEpgSource(srv) }
+                }
+                val updated = epgRepository.syncAllEnabledSources(minIntervalMs = intervalMs)
+                if (updated > 0) {
+                    syncManager.recordEpgSyncCompleted()
+                    _epgNowNextMap.value = emptyMap()
+                }
+            }
+        }
+    }
+
     fun syncSingleEpgSource(sourceId: Long) {
         viewModelScope.launch {
-            epgRepository.syncSingleSource(sourceId)
+            if (epgRepository.syncSingleSource(sourceId)) {
+                syncManager.recordEpgSyncCompleted()
+            }
             _epgNowNextMap.value = emptyMap()
         }
     }
 
     fun syncAllEpgSources() {
         viewModelScope.launch {
-            epgRepository.syncAllEnabledSources(minIntervalMs = 0L)
+            val updated = epgRepository.syncAllEnabledSources(minIntervalMs = 0L)
+            if (updated > 0) {
+                syncManager.recordEpgSyncCompleted()
+            }
             _epgNowNextMap.value = emptyMap()
         }
     }
