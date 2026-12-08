@@ -76,6 +76,8 @@ import coil.request.ImageRequest
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SyncMediaPhase
+import com.clica.webplay.data.repository.ChannelEpgNowNext
+import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
@@ -97,6 +99,7 @@ enum class NavSection(val label: String, val icon: ImageVector) {
     MOVIES("Filmes", Icons.Default.Movie),
     SERIES("Séries", Icons.Default.Tv),
     CHANNELS("Canais", Icons.Default.LiveTv),
+    GUIDE("Guia TV", Icons.Default.CalendarMonth),
     MY_LIST("Minha Lista", Icons.Default.Bookmark),
     SERVERS("Servidores", Icons.Default.Dns)
 }
@@ -195,12 +198,17 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val compatibleSources by viewModel.observeChannelQualities(item).collectAsState(initial = emptyList())
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             WebplayPlayerScreen(
+                viewModel = viewModel,
+                servers = state.servers,
+                selectedServerId = state.selectedServerId,
                 mediaItem = item,
                 displayTitle = activePlaybackTitle ?: item.logicalChannelName.ifBlank { item.title },
                 initialSource = initialSource,
                 compatibleSources = compatibleSources,
                 startPositionMs = startMs,
                 isFavorite = isFav,
+                onSelectServer = viewModel::selectServerFilter,
+                onSwitchChannel = { nextCh -> handleItemClick(nextCh) },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onSaveProgress = { srvId, pos, dur -> viewModel.saveProgress(item, srvId, pos, dur) },
                 onClose = {
@@ -255,9 +263,26 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         )
                     } else {
                         when (currentSection) {
+                            NavSection.GUIDE -> {
+                                EpgGuideScreen(
+                                    viewModel = viewModel,
+                                    servers = state.servers,
+                                    selectedServerId = state.selectedServerId,
+                                    isOverlayMode = false,
+                                    onSelectServer = viewModel::selectServerFilter,
+                                    onPlayChannel = { ch -> handleItemClick(ch) },
+                                    onBack = {
+                                        currentSection = NavSection.HOME
+                                        viewModel.selectMediaTypeFilter(null)
+                                    }
+                                )
+                            }
                             NavSection.SERVERS -> {
                                 val syncMap by viewModel.syncProgressMap.collectAsState()
                                 val sessionState by viewModel.sessionState.collectAsState()
+                                val epgSources by viewModel.epgSources.collectAsState()
+                                val epgSyncState by viewModel.epgSyncState.collectAsState()
+                                val epgTestResult by viewModel.epgTestResult.collectAsState()
                                 ServersManagementScreen(
                                     servers = state.servers,
                                     syncProgressMap = syncMap,
@@ -265,6 +290,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     parentalState = parentalState,
                                     sessionState = sessionState,
                                     syncSettings = syncSettingsState,
+                                    epgSources = epgSources,
+                                    epgSyncState = epgSyncState,
+                                    epgTestResult = epgTestResult,
+                                    onSaveEpgSource = { id, name, url, srvId -> viewModel.saveEpgSource(id, name, url, srvId) },
+                                    onDeleteEpgSource = viewModel::deleteEpgSource,
+                                    onSyncEpgSource = viewModel::syncSingleEpgSource,
+                                    onSyncAllEpg = viewModel::syncAllEpgSources,
+                                    onTestEpgUrl = viewModel::testEpgSourceUrl,
+                                    onClearEpgTest = viewModel::clearEpgTestResult,
+                                    onAddAutoServerEpg = viewModel::registerServerAutoEpg,
                                     onSelectSyncFrequency = viewModel::updateAutoSyncFrequency,
                                     onToggleSyncWifiOnly = viewModel::updateSyncWifiOnly,
                                     onTriggerManualSync = viewModel::triggerManualFullSync,
@@ -307,6 +342,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onSelectServer = viewModel::selectServerFilter,
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onPlayChannel = { ch -> handleItemClick(ch) },
+                                    onOpenGuide = {
+                                        currentSection = NavSection.GUIDE
+                                        viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+                                    },
                                     onOpenSearch = { showSearchOverlay = true },
                                     onBack = {
                                         currentSection = NavSection.HOME
@@ -390,7 +429,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             when (sec) {
                                 NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
                                 NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
-                                NavSection.CHANNELS -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+                                NavSection.CHANNELS, NavSection.GUIDE -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
                                 NavSection.HOME -> viewModel.selectMediaTypeFilter(null)
                                 else -> Unit
                             }
@@ -412,7 +451,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     when (sec) {
                                         NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
                                         NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
-                                        NavSection.CHANNELS -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+                                        NavSection.CHANNELS, NavSection.GUIDE -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
                                         NavSection.HOME -> viewModel.selectMediaTypeFilter(null)
                                         else -> Unit
                                     }
@@ -2663,10 +2702,20 @@ private fun LiveChannelsScreen(
     onSelectServer: (Long?) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onPlayChannel: (MediaItemEntity) -> Unit,
+    onOpenGuide: () -> Unit,
     onOpenSearch: () -> Unit,
     onBack: () -> Unit
 ) {
     val homeState by viewModel.uiState.collectAsState()
+    val epgNowNextMap by viewModel.epgNowNextMap.collectAsState()
+    var epgClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            epgClockMs = System.currentTimeMillis()
+        }
+    }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -2691,6 +2740,7 @@ private fun LiveChannelsScreen(
         }
         hasMore = page.size >= 40
         isLoading = false
+        viewModel.loadEpgForChannels(page)
     }
 
     LaunchedEffect(selectedServerId, selectedCategory, homeState.totalCatalogCount) {
@@ -2716,8 +2766,19 @@ private fun LiveChannelsScreen(
                     fontWeight = FontWeight.Black
                 )
             }
-            IconButton(onClick = onOpenSearch) {
-                Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onOpenGuide,
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.7f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Guia TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onOpenSearch) {
+                    Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
+                }
             }
         }
 
@@ -2784,6 +2845,8 @@ private fun LiveChannelsScreen(
                     val isFav = viewModel.contentGroupKey(ch) in favoriteKeys
                     LiveChannelRowCard(
                         channel = ch,
+                        epgInfo = epgNowNextMap[ch.compositeId],
+                        nowMs = epgClockMs,
                         isFavorite = isFav,
                         onToggleFavorite = { onToggleFavorite(ch) },
                         onClick = { onPlayChannel(ch) }
@@ -2797,6 +2860,8 @@ private fun LiveChannelsScreen(
 @Composable
 private fun LiveChannelRowCard(
     channel: MediaItemEntity,
+    epgInfo: ChannelEpgNowNext?,
+    nowMs: Long,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
@@ -2871,13 +2936,65 @@ private fun LiveChannelRowCard(
                     }
                 }
             }
-            Text(
-                text = channel.category,
-                color = TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            val currentProg = epgInfo?.current
+            val nextProg = epgInfo?.next
+            if (currentProg != null) {
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = currentProg.title,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "${EpgRepository.formatTimeLocal(currentProg.startTimeMs)}–${EpgRepository.formatTimeLocal(currentProg.endTimeMs)}",
+                        color = TextSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(epgInfo.progressFraction(nowMs))
+                            .fillMaxHeight()
+                            .background(AccentRed)
+                    )
+                }
+                if (nextProg != null) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "A seguir: ${EpgRepository.formatTimeLocal(nextProg.startTimeMs)} ${nextProg.title}",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Programação indisponível",
+                    color = TextSecondary.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         IconButton(onClick = onToggleFavorite) {
@@ -3064,6 +3181,16 @@ private fun ServersManagementScreen(
     parentalState: ParentalControlState,
     sessionState: WebplaySessionState,
     syncSettings: CatalogSyncSettingsState,
+    epgSources: List<EpgSourceEntity>,
+    epgSyncState: com.clica.webplay.data.repository.EpgSyncUiState,
+    epgTestResult: com.clica.webplay.data.remote.EpgTestResult?,
+    onSaveEpgSource: (Long, String, String, Long?) -> Unit,
+    onDeleteEpgSource: (Long) -> Unit,
+    onSyncEpgSource: (Long) -> Unit,
+    onSyncAllEpg: () -> Unit,
+    onTestEpgUrl: (String) -> Unit,
+    onClearEpgTest: () -> Unit,
+    onAddAutoServerEpg: (ServerEntity) -> Unit,
     onSelectSyncFrequency: (SyncFrequency) -> Unit,
     onToggleSyncWifiOnly: (Boolean) -> Unit,
     onTriggerManualSync: () -> Unit,
@@ -3416,6 +3543,23 @@ private fun ServersManagementScreen(
             }
         }
 
+        item(key = "epg_settings_section") {
+            Spacer(Modifier.height(12.dp))
+            EpgSettingsSection(
+                epgSources = epgSources,
+                epgSyncState = epgSyncState,
+                epgTestResult = epgTestResult,
+                servers = servers,
+                onSaveSource = onSaveEpgSource,
+                onDeleteSource = onDeleteEpgSource,
+                onSyncSource = onSyncEpgSource,
+                onSyncAllEpg = onSyncAllEpg,
+                onTestUrl = onTestEpgUrl,
+                onClearTestResult = onClearEpgTest,
+                onAddAutoServerEpg = onAddAutoServerEpg
+            )
+        }
+
         item(key = "auto_sync_settings_card") {
             Spacer(Modifier.height(12.dp))
             Surface(
@@ -3758,12 +3902,17 @@ private fun ServerFormDialog(
 @OptIn(UnstableApi::class)
 @Composable
 private fun WebplayPlayerScreen(
+    viewModel: WebplayMainViewModel,
+    servers: List<ServerEntity>,
+    selectedServerId: Long?,
     mediaItem: MediaItemEntity,
     displayTitle: String,
     initialSource: ContentSourceUiModel,
     compatibleSources: List<ContentSourceUiModel>,
     startPositionMs: Long,
     isFavorite: Boolean,
+    onSelectServer: (Long?) -> Unit,
+    onSwitchChannel: (MediaItemEntity) -> Unit,
     onToggleFavorite: () -> Unit,
     onSaveProgress: (Long, Long, Long) -> Unit,
     onClose: () -> Unit
@@ -3789,6 +3938,19 @@ private fun WebplayPlayerScreen(
     var showControls by remember { mutableStateOf(true) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var showEpgOverlay by remember { mutableStateOf(false) }
+    var liveEpgInfo by remember(mediaItem.compositeId) { mutableStateOf<ChannelEpgNowNext?>(null) }
+    var liveEpgNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(mediaItem.compositeId, isLiveChannel) {
+        if (isLiveChannel) {
+            while (true) {
+                liveEpgNowMs = System.currentTimeMillis()
+                liveEpgInfo = viewModel.getChannelEpgNowNext(mediaItem)
+                delay(30_000L)
+            }
+        }
+    }
     var currentPositionMs by remember { mutableStateOf(startPositionMs) }
     var lastPositionMs by remember { mutableStateOf(startPositionMs) }
     var durationMs by remember { mutableStateOf(0L) }
@@ -3861,6 +4023,7 @@ private fun WebplayPlayerScreen(
 
     BackHandler(enabled = true) {
         when {
+            showEpgOverlay -> showEpgOverlay = false
             showQualitySheet -> showQualitySheet = false
             showAudioSheet -> showAudioSheet = false
             else -> closePlayerAndSave()
@@ -3994,8 +4157,8 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying, showQualitySheet, showAudioSheet) {
-        if (showControls && isPlaying && !showQualitySheet && !showAudioSheet) {
+    LaunchedEffect(showControls, isPlaying, showQualitySheet, showAudioSheet, showEpgOverlay) {
+        if (showControls && isPlaying && !showQualitySheet && !showAudioSheet && !showEpgOverlay) {
             delay(4500L)
             showControls = false
         }
@@ -4138,6 +4301,20 @@ private fun WebplayPlayerScreen(
                         )
                     }
 
+                    if (isLiveChannel) {
+                        OutlinedButton(
+                            onClick = { showEpgOverlay = true },
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.8f)),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite.copy(alpha = 0.85f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Guia TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+
                     if (availableQualitySources.size > 1 || isLiveChannel) {
                         OutlinedButton(
                             onClick = { showQualitySheet = true },
@@ -4232,6 +4409,74 @@ private fun WebplayPlayerScreen(
                     }
                 }
 
+                if (isLiveChannel) {
+                    val curProg = liveEpgInfo?.current
+                    val nxtProg = liveEpgInfo?.next
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))))
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    ) {
+                        if (curProg != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "AGORA: ${curProg.title}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "${EpgRepository.formatTimeLocal(curProg.startTimeMs)} – ${EpgRepository.formatTimeLocal(curProg.endTimeMs)}",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(liveEpgInfo?.progressFraction(liveEpgNowMs) ?: 0f)
+                                        .fillMaxHeight()
+                                        .background(AccentRed)
+                                )
+                            }
+                            if (nxtProg != null) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = "PRÓXIMO (${EpgRepository.formatTimeLocal(nxtProg.startTimeMs)}): ${nxtProg.title}",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Programação indisponível",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
                 if (!isLiveChannel && durationMs > 0L) {
                     Column(
                         modifier = Modifier
@@ -4272,6 +4517,23 @@ private fun WebplayPlayerScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (showEpgOverlay && isLiveChannel) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                EpgGuideScreen(
+                    viewModel = viewModel,
+                    servers = servers,
+                    selectedServerId = selectedServerId,
+                    isOverlayMode = true,
+                    onSelectServer = onSelectServer,
+                    onPlayChannel = { nextCh ->
+                        showEpgOverlay = false
+                        onSwitchChannel(nextCh)
+                    },
+                    onBack = { showEpgOverlay = false }
+                )
             }
         }
     }
