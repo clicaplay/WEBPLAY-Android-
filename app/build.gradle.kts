@@ -71,4 +71,7 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // WorkManager (Atualização automática programada em segundo plano)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }
