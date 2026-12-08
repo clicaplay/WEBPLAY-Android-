@@ -3930,6 +3930,9 @@ private fun WebplayPlayerScreen(
     var failedUrls by remember(mediaItem.compositeId) {
         mutableStateOf(setOf<String>())
     }
+    var failedCompositeIds by remember(mediaItem.compositeId) {
+        mutableStateOf(setOf<String>())
+    }
     var statusNotice by remember(mediaItem.compositeId) {
         mutableStateOf<String?>(null)
     }
@@ -3963,6 +3966,8 @@ private fun WebplayPlayerScreen(
     val availableQualitySources = remember(compatibleSources, initialSource) {
         if (compatibleSources.isNotEmpty()) compatibleSources else listOf(initialSource)
     }
+    val latestQualitySources by rememberUpdatedState(availableQualitySources)
+    val latestIsLiveChannel by rememberUpdatedState(isLiveChannel)
 
     DisposableEffect(activity) {
         val prevOrientation = activity?.requestedOrientation
@@ -4030,6 +4035,53 @@ private fun WebplayPlayerScreen(
         }
     }
 
+    fun tryFallbackToNextQuality(reasonDetail: String? = null) {
+        val failedUrl = currentSource.streamUrl.trim()
+        val updatedFailedUrls = failedUrls + failedUrl
+        failedUrls = updatedFailedUrls
+
+        // 1. Para TV ao vivo, tenta primeiro alternar o formato (.m3u8 <-> .ts) da qualidade atual
+        val altLiveUrl = if (latestIsLiveChannel) {
+            when {
+                failedUrl.endsWith(".m3u8", ignoreCase = true) ->
+                    failedUrl.dropLast(5) + ".ts"
+                failedUrl.endsWith(".ts", ignoreCase = true) ->
+                    failedUrl.dropLast(3) + ".m3u8"
+                else -> null
+            }?.takeIf { it !in updatedFailedUrls }
+        } else null
+
+        if (altLiveUrl != null) {
+            val curLabel = currentSource.qualityLabel.ifBlank { currentSource.serverName }
+            statusNotice = "Testando formato alternativo em $curLabel..."
+            currentSource = currentSource.copy(streamUrl = altLiveUrl)
+            return
+        }
+
+        // 2. Marca esta qualidade/fonte como esgotada e avança sucessivamente para a próxima qualidade (ex.: 4K -> FHD -> HD -> SD)
+        val updatedFailedIds = failedCompositeIds + currentSource.compositeId
+        failedCompositeIds = updatedFailedIds
+
+        val nextFallback = latestQualitySources.firstOrNull { candidate ->
+            val candidateUrl = candidate.streamUrl.trim()
+            candidate.isAvailable &&
+                candidateUrl.isNotBlank() &&
+                candidate.compositeId !in updatedFailedIds &&
+                candidateUrl !in updatedFailedUrls &&
+                candidateUrl != failedUrl
+        }
+
+        if (nextFallback != null) {
+            val label = nextFallback.qualityLabel.ifBlank { nextFallback.serverName }
+            statusNotice = "Sem sinal — alternando automaticamente para $label (${nextFallback.serverName})..."
+            currentSource = nextFallback
+        } else {
+            isBuffering = false
+            val suffix = if (!reasonDetail.isNullOrBlank()) " ($reasonDetail)" else ""
+            statusNotice = "Todas as qualidades deste canal estão indisponíveis no momento$suffix."
+        }
+    }
+
     LaunchedEffect(currentSource.streamUrl) {
         val url = currentSource.streamUrl.trim()
         if (url.isNotEmpty()) {
@@ -4042,13 +4094,34 @@ private fun WebplayPlayerScreen(
         }
     }
 
+    // Timeout de segurança para TV ao vivo: se ficar travado carregando por 12s sem abrir, muda automaticamente para a próxima qualidade
+    LaunchedEffect(currentSource.streamUrl, isBuffering, isLiveChannel) {
+        if (isLiveChannel && isBuffering && currentSource.streamUrl.isNotBlank()) {
+            delay(12_000L)
+            if (isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
+                tryFallbackToNextQuality("Tempo limite excedido")
+            }
+        }
+    }
+
+    // Oculta automaticamente o aviso de troca bem-sucedida após o canal estabilizar
+    LaunchedEffect(statusNotice, isBuffering, isPlaying) {
+        if (statusNotice != null && !isBuffering && isPlaying &&
+            !statusNotice!!.startsWith("Todas as qualidades") &&
+            !statusNotice!!.startsWith("Stream indisponível")
+        ) {
+            delay(3500L)
+            statusNotice = null
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     previousWorkingSource = currentSource
-                    if (!isLiveChannel && !hasAppliedInitialSeek) {
+                    if (!latestIsLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
                         val targetSeek = if (lastPositionMs > 0L) lastPositionMs else startPositionMs
                         if (targetSeek > 0L) {
@@ -4057,7 +4130,7 @@ private fun WebplayPlayerScreen(
                     }
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
-                if (!isLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
+                if (!latestIsLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
                     lastPositionMs = pos
@@ -4092,44 +4165,9 @@ private fun WebplayPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                val failedUrl = currentSource.streamUrl.trim()
-                val updatedFailedUrls = failedUrls + failedUrl
-                failedUrls = updatedFailedUrls
-
-                // Para TV ao vivo, tenta alternar automaticamente entre .m3u8 e .ts no mesmo servidor
-                val altLiveUrl = if (isLiveChannel) {
-                    when {
-                        failedUrl.endsWith(".m3u8", ignoreCase = true) ->
-                            failedUrl.dropLast(5) + ".ts"
-                        failedUrl.endsWith(".ts", ignoreCase = true) ->
-                            failedUrl.dropLast(3) + ".m3u8"
-                        else -> null
-                    }?.takeIf { it !in updatedFailedUrls }
-                } else null
-
-                if (altLiveUrl != null) {
-                    statusNotice = "Alternando formato de transmissão automaticamente..."
-                    currentSource = currentSource.copy(streamUrl = altLiveUrl)
-                    return
-                }
-
-                val nextFallback = availableQualitySources.firstOrNull {
-                    it.isAvailable &&
-                        it.streamUrl.isNotBlank() &&
-                        it.streamUrl !in updatedFailedUrls &&
-                        it.streamUrl != failedUrl
-                }
-
-                if (nextFallback != null) {
-                    val label = nextFallback.qualityLabel.ifBlank { nextFallback.serverName }
-                    statusNotice = "Falha na conexão — alternando automaticamente para $label..."
-                    currentSource = nextFallback
-                } else {
-                    isBuffering = false
-                    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                    val detail = if (httpCode != null) "HTTP $httpCode • ${error.errorCodeName}" else error.errorCodeName
-                    statusNotice = "Stream indisponível no momento ($detail)."
-                }
+                val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val detail = if (httpCode != null) "HTTP $httpCode • ${error.errorCodeName}" else error.errorCodeName
+                tryFallbackToNextQuality(detail)
             }
         }
         exoPlayer.addListener(listener)
@@ -4562,6 +4600,8 @@ private fun WebplayPlayerScreen(
                         val selectQualityAction: () -> Unit = {
                             lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                             statusNotice = null
+                            failedUrls = failedUrls - src.streamUrl.trim()
+                            failedCompositeIds = failedCompositeIds - src.compositeId
                             currentSource = src
                             showQualitySheet = false
                         }
