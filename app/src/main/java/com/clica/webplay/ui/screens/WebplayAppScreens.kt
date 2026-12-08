@@ -75,6 +75,8 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.remote.SyncMediaPhase
+import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
@@ -106,6 +108,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val state by viewModel.uiState.collectAsState()
     val parentalState by viewModel.parentalState.collectAsState()
     val favoriteKeys by viewModel.favoriteKeys.collectAsState()
+    val globalSyncBanner by viewModel.globalSyncBanner.collectAsState()
+    val syncSettingsState by viewModel.syncSettingsState.collectAsState()
     val configuration = LocalConfiguration.current
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
 
@@ -152,6 +156,13 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     LaunchedEffect(context) {
         viewModel.migrateLegacyFavoritesIfNeeded(context)
+    }
+
+    LaunchedEffect(globalSyncBanner.isSuccess, globalSyncBanner.updatedAt) {
+        if (globalSyncBanner.isVisible && globalSyncBanner.isSuccess && !globalSyncBanner.isSyncing) {
+            delay(4500L)
+            viewModel.dismissSyncBanner()
+        }
     }
 
     fun recordRecentHistory(compositeId: String) {
@@ -253,6 +264,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     totalCatalogCount = state.totalCatalogCount,
                                     parentalState = parentalState,
                                     sessionState = sessionState,
+                                    syncSettings = syncSettingsState,
+                                    onSelectSyncFrequency = viewModel::updateAutoSyncFrequency,
+                                    onToggleSyncWifiOnly = viewModel::updateSyncWifiOnly,
+                                    onTriggerManualSync = viewModel::triggerManualFullSync,
                                     onSyncCentralPanel = { viewModel.refreshCentralSessionAndServers(syncCatalog = true) },
                                     onLogoutAccount = { viewModel.logoutWebplay() },
                                     onAddServer = viewModel::addServer,
@@ -349,6 +364,17 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 }
                             }
                         }
+                    }
+
+                    // Indicador visual elegante e discreto de atualização no menu principal (não bloqueia navegação)
+                    if (currentSection != NavSection.SERVERS) {
+                        SmartCatalogSyncBanner(
+                            banner = globalSyncBanner,
+                            onDismiss = viewModel::dismissSyncBanner,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+                        )
                     }
                 }
             }
@@ -3037,6 +3063,10 @@ private fun ServersManagementScreen(
     totalCatalogCount: Int,
     parentalState: ParentalControlState,
     sessionState: WebplaySessionState,
+    syncSettings: CatalogSyncSettingsState,
+    onSelectSyncFrequency: (SyncFrequency) -> Unit,
+    onToggleSyncWifiOnly: (Boolean) -> Unit,
+    onTriggerManualSync: () -> Unit,
     onSyncCentralPanel: () -> Unit,
     onLogoutAccount: () -> Unit,
     onAddServer: (String, String, String, String) -> Unit,
@@ -3382,6 +3412,125 @@ private fun ServersManagementScreen(
                             Icon(Icons.Default.Delete, contentDescription = "Excluir", tint = StatusOffline)
                         }
                     }
+                }
+            }
+        }
+
+        item(key = "auto_sync_settings_card") {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                color = BgGraphite,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = AccentRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Atualização automática da lista",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Button(
+                            onClick = onTriggerManualSync,
+                            enabled = !hasAnySyncing,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (hasAnySyncing) "Atualizando..." else "Atualizar agora",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(SyncFrequency.entries, key = { it.key }) { freq ->
+                            PremiumFilterPill(
+                                text = freq.label,
+                                selected = syncSettings.frequency == freq,
+                                onClick = { onSelectSyncFrequency(freq) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Atualizar somente via Wi-Fi",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Economiza dados móveis em atualizações automáticas",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = syncSettings.wifiOnly,
+                            onCheckedChange = onToggleSyncWifiOnly,
+                            colors = SwitchDefaults.colors(checkedTrackColor = AccentRed)
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = BorderSubtle,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+
+                    Text(
+                        text = "Última atualização: ${CatalogSyncManager.formatTimestamp(syncSettings.lastSyncTimestamp)}",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (syncSettings.frequency == SyncFrequency.MANUAL) {
+                            "Próxima atualização prevista: Desativada (somente manual)"
+                        } else {
+                            "Próxima atualização prevista: ${CatalogSyncManager.formatTimestamp(syncSettings.nextScheduledSyncTimestamp)}"
+                        },
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -4294,6 +4443,206 @@ private fun WebplayPlayerScreen(
                     Text("Fechar", color = Color.White)
                 }
             }
+        )
+    }
+}
+
+
+@Composable
+private fun SmartCatalogSyncBanner(
+    banner: GlobalSyncBannerState,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = banner.isVisible,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(220)),
+        modifier = modifier
+    ) {
+        val borderColor = when {
+            banner.isSuccess -> StatusOnline.copy(alpha = 0.7f)
+            banner.isError -> StatusOffline.copy(alpha = 0.7f)
+            else -> AccentRed.copy(alpha = 0.7f)
+        }
+        Surface(
+            color = BgGraphite.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when {
+                        banner.isSyncing -> {
+                            val pct = banner.progressPercent
+                            if (pct != null) {
+                                CircularProgressIndicator(
+                                    progress = { pct },
+                                    color = AccentRed,
+                                    trackColor = BgGraphiteLight,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = AccentRed,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        banner.isSuccess -> {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = StatusOnline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = StatusOffline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = banner.headline,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val pct = banner.progressPercent
+                            if (banner.isSyncing && pct != null) {
+                                Text(
+                                    text = "${(pct * 100).toInt().coerceIn(0, 100)}%",
+                                    color = AccentRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        if (banner.detail.isNotBlank()) {
+                            Text(
+                                text = banner.detail,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (!banner.isSyncing) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Fechar",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (banner.isSyncing) {
+                    Spacer(Modifier.height(7.dp))
+                    val pct = banner.progressPercent
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = { pct },
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SyncPhaseChip(
+                            label = "Canais",
+                            count = banner.channelsCount,
+                            active = banner.activePhase == SyncMediaPhase.LIVE_CHANNELS,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SyncPhaseChip(
+                            label = "Filmes",
+                            count = banner.moviesCount,
+                            active = banner.activePhase == SyncMediaPhase.MOVIES,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SyncPhaseChip(
+                            label = "Séries",
+                            count = banner.seriesCount,
+                            active = banner.activePhase == SyncMediaPhase.SERIES,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncPhaseChip(
+    label: String,
+    count: Int,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (active) AccentRed.copy(alpha = 0.22f) else BgGraphiteLight,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, if (active) AccentRed else BorderSubtle),
+        modifier = modifier
+    ) {
+        Text(
+            text = if (count > 0) "$label: $count" else label,
+            color = if (active) Color.White else TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
