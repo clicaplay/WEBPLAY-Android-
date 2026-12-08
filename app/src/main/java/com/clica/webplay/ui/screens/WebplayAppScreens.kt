@@ -65,8 +65,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
@@ -3655,10 +3658,24 @@ private fun WebplayPlayerScreen(
     }
 
     val exoPlayer = remember {
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("IPTVSmartersPro")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Accept" to "*/*",
+                    "Connection" to "keep-alive"
+                )
+            )
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(httpDataSourceFactory)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(3000, 15000, 1200, 2500)
             .build()
         ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -3745,9 +3762,26 @@ private fun WebplayPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                val failedUrl = currentSource.streamUrl
+                val failedUrl = currentSource.streamUrl.trim()
                 val updatedFailedUrls = failedUrls + failedUrl
                 failedUrls = updatedFailedUrls
+
+                // Para TV ao vivo, tenta alternar automaticamente entre .m3u8 e .ts no mesmo servidor
+                val altLiveUrl = if (isLiveChannel) {
+                    when {
+                        failedUrl.endsWith(".m3u8", ignoreCase = true) ->
+                            failedUrl.dropLast(5) + ".ts"
+                        failedUrl.endsWith(".ts", ignoreCase = true) ->
+                            failedUrl.dropLast(3) + ".m3u8"
+                        else -> null
+                    }?.takeIf { it !in updatedFailedUrls }
+                } else null
+
+                if (altLiveUrl != null) {
+                    statusNotice = "Alternando formato de transmissão automaticamente..."
+                    currentSource = currentSource.copy(streamUrl = altLiveUrl)
+                    return
+                }
 
                 val nextFallback = availableQualitySources.firstOrNull {
                     it.isAvailable &&
@@ -3762,7 +3796,9 @@ private fun WebplayPlayerScreen(
                     currentSource = nextFallback
                 } else {
                     isBuffering = false
-                    statusNotice = "Stream indisponível no momento (${error.errorCodeName})."
+                    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                    val detail = if (httpCode != null) "HTTP $httpCode • ${error.errorCodeName}" else error.errorCodeName
+                    statusNotice = "Stream indisponível no momento ($detail)."
                 }
             }
         }
