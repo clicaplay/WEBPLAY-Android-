@@ -52,8 +52,10 @@ class EpgRepository(
 
     // Cache leve em memória (chave: compositeId -> Pair(expiresAtMs, ChannelEpgNowNext))
     private val nowNextCache = ConcurrentHashMap<String, Pair<Long, ChannelEpgNowNext>>()
-    // Cache de resolução de canal (chave: compositeId -> Pair(sourceId, normalizedXmltvChannelId) ou null)
-    private val channelResolutionCache = ConcurrentHashMap<String, Pair<Long, String>?>()
+    private data class CachedChannelResolution(val mapping: Pair<Long, String>?)
+
+    // Cache de resolução de canal (ConcurrentHashMap não aceita valores nulos; usa wrapper não-nulo)
+    private val channelResolutionCache = ConcurrentHashMap<String, CachedChannelResolution>()
 
     fun clearMemoryCaches() {
         nowNextCache.clear()
@@ -247,8 +249,8 @@ class EpgRepository(
      * Nunca chuta por similaridade aproximada.
      */
     private suspend fun resolveChannelMapping(channel: MediaItemEntity): Pair<Long, String>? {
-        if (channelResolutionCache.containsKey(channel.compositeId)) {
-            return channelResolutionCache[channel.compositeId]
+        channelResolutionCache[channel.compositeId]?.let { cached ->
+            return cached.mapping
         }
 
         val allEnabled = epgDao.getEnabledSourcesSync()
@@ -274,7 +276,7 @@ class EpgRepository(
                 val meta = epgDao.findMetaByNormalizedId(sourceIds, epgIdCandidate)
                 if (meta != null) {
                     val resolved = meta.sourceId to meta.normalizedId
-                    channelResolutionCache[channel.compositeId] = resolved
+                    channelResolutionCache[channel.compositeId] = CachedChannelResolution(resolved)
                     return resolved
                 }
             }
@@ -283,7 +285,7 @@ class EpgRepository(
                 val meta = epgDao.findMetaByNormalizedName(sourceIds, tvgNameCandidate)
                 if (meta != null) {
                     val resolved = meta.sourceId to meta.normalizedId
-                    channelResolutionCache[channel.compositeId] = resolved
+                    channelResolutionCache[channel.compositeId] = CachedChannelResolution(resolved)
                     return resolved
                 }
             }
@@ -292,7 +294,7 @@ class EpgRepository(
                 val meta = epgDao.findMetaByNormalizedName(sourceIds, logicalNameCandidate)
                 if (meta != null) {
                     val resolved = meta.sourceId to meta.normalizedId
-                    channelResolutionCache[channel.compositeId] = resolved
+                    channelResolutionCache[channel.compositeId] = CachedChannelResolution(resolved)
                     return resolved
                 }
             }
@@ -301,13 +303,13 @@ class EpgRepository(
                 val meta = epgDao.findMetaByChannelNumber(sourceIds, chnoCandidate)
                 if (meta != null) {
                     val resolved = meta.sourceId to meta.normalizedId
-                    channelResolutionCache[channel.compositeId] = resolved
+                    channelResolutionCache[channel.compositeId] = CachedChannelResolution(resolved)
                     return resolved
                 }
             }
         }
 
-        channelResolutionCache[channel.compositeId] = null
+        channelResolutionCache[channel.compositeId] = CachedChannelResolution(null)
         return null
     }
 
