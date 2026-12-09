@@ -2,6 +2,12 @@ package com.clica.webplay.ui.screens
 
 import android.app.Activity
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -246,6 +252,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 onLoadSeriesInfo = { srvId, serId, force -> viewModel.loadSeriesInfo(srvId, serId, force) },
                 onLoadVodInfo = { srvId, vodId, force -> viewModel.loadVodInfo(srvId, vodId, force) },
                 onToggleMyList = { viewModel.toggleFavorite(item) },
+                onRegisterEpisode = { ep ->
+                    viewModel.registerEpisodeContext(
+                        item = item,
+                        seasonNumber = ep.seasonNumber,
+                        episodeNumber = ep.episodeNumber,
+                        episodeId = ep.episodeId,
+                        episodeTitle = ep.title,
+                        streamUrl = ep.streamUrl
+                    )
+                },
                 onPlayFromSource = { source, resumeMs, customTitle ->
                     if (activePlayback == null) {
                         if (viewModel.isItemAdultProtected(item)) {
@@ -2127,6 +2143,7 @@ private fun MediaDetailsScreen(
     onLoadSeriesInfo: (Long, String, Boolean) -> Unit,
     onLoadVodInfo: (Long, String, Boolean) -> Unit,
     onToggleMyList: () -> Unit,
+    onRegisterEpisode: (SeriesEpisodeItem) -> Unit = {},
     onPlayFromSource: (ContentSourceUiModel, Long, String?) -> Unit,
     onBack: () -> Unit
 ) {
@@ -2487,9 +2504,14 @@ private fun MediaDetailsScreen(
                                             isAvailable = true,
                                             streamUrl = episode.streamUrl
                                         )
+                                        onRegisterEpisode(episode)
                                         val episodeSource = baseSource.copy(streamUrl = episode.streamUrl)
+                                        val isSameSavedEp = watchHistory?.seasonNumber == episode.seasonNumber &&
+                                            watchHistory.episodeNumber == episode.episodeNumber &&
+                                            !watchHistory.isCompleted
+                                        val resumeEpMs = if (isSameSavedEp) (watchHistory?.positionMs ?: 0L) else 0L
                                         val epLabel = "${mediaItem.title} • T${episode.seasonNumber}E${episode.episodeNumber.toString().padStart(2, '0')}"
-                                        onPlayFromSource(episodeSource, 0L, epLabel)
+                                        onPlayFromSource(episodeSource, resumeEpMs, epLabel)
                                     }
                                 )
                             }
@@ -4249,6 +4271,37 @@ private fun WebplayPlayerScreen(
         if (pendingQuickRetryNonce > 0) {
             delay(2_000L)
             reloadTrigger++
+        }
+    }
+
+    val latestIsExhausted by rememberUpdatedState(isPlaybackExhausted)
+
+    // Observa o retorno da conexão de rede (Wi-Fi / Ethernet / Dados) para retomar automaticamente após queda
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val mainHandler = Handler(Looper.getMainLooper())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    if (latestIsExhausted) {
+                        autoRecoveryAttempted = false
+                        retryFromBeginning(isAuto = true)
+                    }
+                }
+            }
+        }
+        val registered = runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(req, callback)
+            true
+        }.getOrDefault(false)
+
+        onDispose {
+            if (registered) {
+                runCatching { cm?.unregisterNetworkCallback(callback) }
+            }
         }
     }
 
