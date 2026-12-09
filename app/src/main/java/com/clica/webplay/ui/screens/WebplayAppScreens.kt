@@ -1,6 +1,7 @@
 package com.clica.webplay.ui.screens
 
 import android.app.Activity
+import android.net.Uri
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -80,6 +81,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.clica.webplay.data.util.DevicePerformanceProfile
+import com.clica.webplay.data.util.PlaybackErrorCategory
 import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
@@ -4168,20 +4170,47 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    fun tryFallbackToNextQuality(reasonDetail: String? = null) {
+    var reloadTrigger by remember(mediaItem.compositeId) { mutableStateOf(0) }
+    var sameUrlRetryCount by remember(mediaItem.compositeId, currentSource.streamUrl) { mutableStateOf(0) }
+    var pendingQuickRetryNonce by remember(mediaItem.compositeId) { mutableStateOf(0) }
+    var isPlaybackExhausted by remember(mediaItem.compositeId) { mutableStateOf(false) }
+    var autoRecoveryAttempted by remember(mediaItem.compositeId) { mutableStateOf(false) }
+
+    fun retryFromBeginning(isAuto: Boolean = false) {
+        isPlaybackExhausted = false
+        failedUrls = emptySet()
+        failedCompositeIds = emptySet()
+        sameUrlRetryCount = 0
+        statusNotice = if (isAuto) "Tentando reconectar automaticamente..." else "Reconectando transmissão..."
+        currentSource = initialSource
+        reloadTrigger++
+    }
+
+    fun tryFallbackToNextQuality(
+        reasonDetail: String? = null,
+        category: PlaybackErrorCategory = PlaybackErrorCategory.UNKNOWN
+    ) {
         val failedUrl = currentSource.streamUrl.trim()
+
+        // 0. Reconexão curta (1 tentativa após 2s) na mesma URL para micro-oscilações de rede/servidor
+        val canQuickRetry = latestIsLiveChannel &&
+            sameUrlRetryCount < 1 &&
+            category !in setOf(PlaybackErrorCategory.CODEC, PlaybackErrorCategory.HTTP_AUTH)
+
+        if (canQuickRetry) {
+            sameUrlRetryCount++
+            val curLabel = currentSource.qualityLabel.ifBlank { currentSource.serverName }
+            statusNotice = "Oscilação no sinal — reconectando $curLabel..."
+            pendingQuickRetryNonce++
+            return
+        }
+
         val updatedFailedUrls = failedUrls + failedUrl
         failedUrls = updatedFailedUrls
 
-        // 1. Para TV ao vivo, tenta primeiro alternar o formato (.m3u8 <-> .ts) da qualidade atual
+        // 1. Para TV ao vivo, alterna o formato (.m3u8 <-> .ts) via Uri.path preservando query params (?token=...)
         val altLiveUrl = if (latestIsLiveChannel) {
-            when {
-                failedUrl.endsWith(".m3u8", ignoreCase = true) ->
-                    failedUrl.dropLast(5) + ".ts"
-                failedUrl.endsWith(".ts", ignoreCase = true) ->
-                    failedUrl.dropLast(3) + ".m3u8"
-                else -> null
-            }?.takeIf { it !in updatedFailedUrls }
+            toggleLiveStreamFormatPreservingQuery(failedUrl)?.takeIf { it !in updatedFailedUrls }
         } else null
 
         if (altLiveUrl != null) {
@@ -4191,7 +4220,7 @@ private fun WebplayPlayerScreen(
             return
         }
 
-        // 2. Marca esta qualidade/fonte como esgotada e avança sucessivamente para a próxima qualidade (ex.: 4K -> FHD -> HD -> SD)
+        // 2. Marca esta qualidade/fonte como esgotada e avança sucessivamente para a próxima qualidade
         val updatedFailedIds = failedCompositeIds + currentSource.compositeId
         failedCompositeIds = updatedFailedIds
 
@@ -4210,15 +4239,35 @@ private fun WebplayPlayerScreen(
             currentSource = nextFallback
         } else {
             isBuffering = false
-            val suffix = if (!reasonDetail.isNullOrBlank()) " ($reasonDetail)" else ""
-            statusNotice = "Todas as qualidades deste canal estão indisponíveis no momento$suffix."
+            isPlaybackExhausted = true
+            val suffix = if (!reasonDetail.isNullOrBlank()) " (${category.label}: $reasonDetail)" else " (${category.label})"
+            statusNotice = "Transmissão indisponível no momento$suffix."
         }
     }
 
-    LaunchedEffect(currentSource.streamUrl) {
+    LaunchedEffect(pendingQuickRetryNonce) {
+        if (pendingQuickRetryNonce > 0) {
+            delay(2_000L)
+            reloadTrigger++
+        }
+    }
+
+    // Recuperação automática única após 15s caso todas as qualidades tenham ficado indisponíveis temporariamente
+    LaunchedEffect(isPlaybackExhausted) {
+        if (isPlaybackExhausted && !autoRecoveryAttempted) {
+            delay(15_000L)
+            if (isPlaybackExhausted) {
+                autoRecoveryAttempted = true
+                retryFromBeginning(isAuto = true)
+            }
+        }
+    }
+
+    LaunchedEffect(currentSource.streamUrl, reloadTrigger) {
         val url = currentSource.streamUrl.trim()
         if (url.isNotEmpty()) {
             isBuffering = true
+            isPlaybackExhausted = false
             hasAppliedInitialSeek = false
             WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
@@ -4228,22 +4277,20 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    // Timeout de segurança para TV ao vivo: se ficar travado carregando por 12s sem abrir, muda automaticamente para a próxima qualidade
-    LaunchedEffect(currentSource.streamUrl, isBuffering, isLiveChannel) {
+    // Timeout de segurança para TV ao vivo: se ficar travado carregando por 12s sem abrir, tenta reconectar/alternar
+    LaunchedEffect(currentSource.streamUrl, reloadTrigger, isBuffering, isLiveChannel) {
         if (isLiveChannel && isBuffering && currentSource.streamUrl.isNotBlank()) {
             delay(12_000L)
             if (isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
-                tryFallbackToNextQuality("Tempo limite excedido")
+                WebplayPerfMonitor.logPlaybackError(displayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
+                tryFallbackToNextQuality("12s sem resposta", PlaybackErrorCategory.TIMEOUT)
             }
         }
     }
 
     // Oculta automaticamente o aviso de troca bem-sucedida após o canal estabilizar
-    LaunchedEffect(statusNotice, isBuffering, isPlaying) {
-        if (statusNotice != null && !isBuffering && isPlaying &&
-            !statusNotice!!.startsWith("Todas as qualidades") &&
-            !statusNotice!!.startsWith("Stream indisponível")
-        ) {
+    LaunchedEffect(statusNotice, isBuffering, isPlaying, isPlaybackExhausted) {
+        if (statusNotice != null && !isBuffering && isPlaying && !isPlaybackExhausted) {
             delay(3500L)
             statusNotice = null
         }
@@ -4255,6 +4302,9 @@ private fun WebplayPlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     WebplayPerfMonitor.markChannelReady(displayTitle)
+                    isPlaybackExhausted = false
+                    autoRecoveryAttempted = false
+                    sameUrlRetryCount = 0
                     previousWorkingSource = currentSource
                     if (!latestIsLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
@@ -4300,10 +4350,9 @@ private fun WebplayPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                val detail = if (httpCode != null) "HTTP $httpCode • ${error.errorCodeName}" else error.errorCodeName
-                WebplayPerfMonitor.logPlaybackError(displayTitle, detail)
-                tryFallbackToNextQuality(detail)
+                val (category, detail) = classifyPlaybackError(error)
+                WebplayPerfMonitor.logPlaybackError(displayTitle, detail, category)
+                tryFallbackToNextQuality(detail, category)
             }
         }
         exoPlayer.addListener(listener)
@@ -4417,7 +4466,9 @@ private fun WebplayPlayerScreen(
                 lastPositionMs = next
             }
             "PLAY_PAUSE" -> {
-                if (exoPlayer.isPlaying) {
+                if (isPlaybackExhausted) {
+                    retryFromBeginning(isAuto = false)
+                } else if (exoPlayer.isPlaying) {
                     exoPlayer.pause()
                     if (!isLiveChannel) {
                         onSaveProgress(
@@ -4664,10 +4715,19 @@ private fun WebplayPlayerScreen(
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (isPlaybackExhausted) {
+                        TextButton(
+                            onClick = { retryFromBeginning(isAuto = false) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        ) {
+                            Text("Tentar novamente", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     if (previousWorkingSource != null && previousWorkingSource?.streamUrl != currentSource.streamUrl) {
                         TextButton(
                             onClick = {
                                 statusNotice = null
+                                isPlaybackExhausted = false
                                 currentSource = previousWorkingSource!!
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -5478,4 +5538,51 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun toggleLiveStreamFormatPreservingQuery(rawUrl: String): String? {
+    return runCatching {
+        val uri = Uri.parse(rawUrl)
+        val path = uri.path ?: return null
+        val newPath = when {
+            path.endsWith(".m3u8", ignoreCase = true) -> path.dropLast(5) + ".ts"
+            path.endsWith(".ts", ignoreCase = true) -> path.dropLast(3) + ".m3u8"
+            else -> return null
+        }
+        uri.buildUpon().path(newPath).build().toString()
+    }.getOrNull()
+}
+
+private fun classifyPlaybackError(error: PlaybackException): Pair<PlaybackErrorCategory, String> {
+    val cause = error.cause
+    val httpEx = cause as? HttpDataSource.InvalidResponseCodeException
+    if (httpEx != null) {
+        val code = httpEx.responseCode
+        val cat = when (code) {
+            401, 403 -> PlaybackErrorCategory.HTTP_AUTH
+            else -> PlaybackErrorCategory.HTTP_SERVER
+        }
+        return cat to "HTTP $code • ${error.errorCodeName}"
+    }
+
+    val errorName = error.errorCodeName
+    val causeName = cause?.javaClass?.simpleName.orEmpty()
+    val category = when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            causeName.contains("Timeout", ignoreCase = true) ->
+            PlaybackErrorCategory.TIMEOUT
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            causeName.contains("UnknownHost", ignoreCase = true) ||
+            causeName.contains("ConnectException", ignoreCase = true) ->
+            PlaybackErrorCategory.NETWORK
+        error.errorCode in setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+        ) || errorName.contains("DECOD", ignoreCase = true) ->
+            PlaybackErrorCategory.CODEC
+        else -> PlaybackErrorCategory.UNKNOWN
+    }
+    return category to errorName
 }
