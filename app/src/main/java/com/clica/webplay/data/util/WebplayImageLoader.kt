@@ -44,7 +44,7 @@ object WebplayImageLoader {
                 .okHttpClient(okHttp)
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
-                        .maxSizePercent(appCtx, profile.coilMemoryCachePercent)
+                        .maxSizePercent(profile.coilMemoryCachePercent)
                         .build()
                 }
                 .diskCache {
