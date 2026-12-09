@@ -31,7 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import com.clica.webplay.data.util.DevicePerformanceProfile
 import coil.request.ImageRequest
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.EpgTestResult
@@ -508,12 +509,16 @@ private fun EpgChannelTimelineRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (!channel.posterUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context).data(channel.posterUrl).crossfade(true).build(),
+                    val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(channel.posterUrl)
+                            .size(perf.logoSizePx, perf.logoSizePx)
+                            .crossfade(perf.enableCrossfade)
+                            .build(),
                         contentDescription = displayName,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(3.dp),
-                        error = { Icon(Icons.Default.LiveTv, contentDescription = null, tint = EpgAccentRed, modifier = Modifier.size(18.dp)) }
+                        modifier = Modifier.fillMaxSize().padding(3.dp)
                     )
                 } else {
                     Icon(Icons.Default.LiveTv, contentDescription = null, tint = EpgAccentRed, modifier = Modifier.size(18.dp))

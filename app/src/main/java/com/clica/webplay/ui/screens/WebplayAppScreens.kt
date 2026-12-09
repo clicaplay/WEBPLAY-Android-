@@ -78,7 +78,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import com.clica.webplay.data.util.DevicePerformanceProfile
+import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
@@ -1382,17 +1384,16 @@ private fun HeroBannerContent(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (!item.posterUrl.isNullOrBlank()) {
-            SubcomposeAsyncImage(
+            val perf = remember(context) { DevicePerformanceProfile.get(context) }
+            AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(item.posterUrl)
-                    .crossfade(true)
+                    .size(perf.bannerWidthPx, perf.bannerHeightPx)
+                    .crossfade(perf.enableCrossfade)
                     .build(),
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                error = {
-                    Box(modifier = Modifier.fillMaxSize().background(BgGraphite))
-                }
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             Box(modifier = Modifier.fillMaxSize().background(BgGraphite))
@@ -1644,12 +1645,16 @@ private fun TopTenPosterCard(
                 )
         ) {
             if (!item.posterUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(item.posterUrl).crossfade(true).build(),
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { MediaFallbackIcon(item.type) }
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 MediaFallbackIcon(item.type)
@@ -1759,12 +1764,16 @@ private fun PosterMediaCard(
                 )
         ) {
             if (!item.posterUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(item.posterUrl).crossfade(true).build(),
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { MediaFallbackIcon(item.type) }
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 MediaFallbackIcon(item.type)
@@ -1840,15 +1849,16 @@ private fun ContinueWatchingCard(
             contentAlignment = Alignment.Center
         ) {
             if (!item.posterUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.posterUrl)
-                        .crossfade(true)
+                        .size(perf.posterThumbWidthPx * 2, perf.posterThumbHeightPx)
+                        .crossfade(perf.enableCrossfade)
                         .build(),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { MediaFallbackIcon(item.type) }
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 MediaFallbackIcon(item.type)
@@ -2188,12 +2198,16 @@ private fun MediaDetailsScreen(
         item {
             Box(modifier = Modifier.fillMaxWidth().height(270.dp)) {
                 if (!bannerUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context).data(bannerUrl).crossfade(true).build(),
+                    val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(bannerUrl)
+                            .size(perf.bannerWidthPx, perf.bannerHeightPx)
+                            .crossfade(perf.enableCrossfade)
+                            .build(),
                         contentDescription = mediaItem.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        error = { Box(modifier = Modifier.fillMaxSize().background(BgGraphite)) }
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(BgGraphite))
@@ -2522,14 +2536,16 @@ private fun EpisodeRowCard(
             contentAlignment = Alignment.Center
         ) {
             if (!thumb.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context).data(thumb).crossfade(true).build(),
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(thumb)
+                        .size(perf.posterThumbWidthPx, perf.logoSizePx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
                     contentDescription = episode.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
-                    }
+                    modifier = Modifier.fillMaxSize()
                 )
             }
             Box(
@@ -2945,12 +2961,16 @@ private fun LiveChannelRowCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (!channel.posterUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context).data(channel.posterUrl).crossfade(true).build(),
+                    val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(channel.posterUrl)
+                            .size(perf.logoSizePx, perf.logoSizePx)
+                            .crossfade(perf.enableCrossfade)
+                            .build(),
                         contentDescription = displayName,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(4.dp),
-                        error = { Icon(Icons.Default.LiveTv, contentDescription = null, tint = AccentRed) }
+                        modifier = Modifier.fillMaxSize().padding(4.dp)
                     )
                 } else {
                     Icon(Icons.Default.LiveTv, contentDescription = null, tint = AccentRed)
@@ -3221,12 +3241,16 @@ private fun MyListScreen(
                                 .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
                         ) {
                             if (!fav.posterUrl.isNullOrBlank()) {
-                                SubcomposeAsyncImage(
-                                    model = ImageRequest.Builder(context).data(fav.posterUrl).crossfade(true).build(),
+                                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(fav.posterUrl)
+                                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
+                                        .crossfade(perf.enableCrossfade)
+                                        .build(),
                                     contentDescription = fav.title,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                    error = { MediaFallbackIcon(fav.type) }
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             } else {
                                 MediaFallbackIcon(fav.type)
@@ -4085,12 +4109,21 @@ private fun WebplayPlayerScreen(
         }
     }
 
-    val exoPlayer = remember {
+    val deviceProfile = remember(context) { DevicePerformanceProfile.get(context) }
+
+    DisposableEffect(Unit) {
+        viewModel.setPlaybackActive(true)
+        onDispose {
+            viewModel.setPlaybackActive(false)
+        }
+    }
+
+    val exoPlayer = remember(isLiveChannel) {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("IPTVSmartersPro")
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(25_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Accept" to "*/*",
@@ -4100,7 +4133,13 @@ private fun WebplayPlayerScreen(
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(httpDataSourceFactory)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(3000, 15000, 1200, 2500)
+            .setBufferDurationsMs(
+                if (isLiveChannel) deviceProfile.liveMinBufferMs else deviceProfile.vodMinBufferMs,
+                if (isLiveChannel) deviceProfile.liveMaxBufferMs else deviceProfile.vodMaxBufferMs,
+                if (isLiveChannel) deviceProfile.liveBufferForPlaybackMs else deviceProfile.vodBufferForPlaybackMs,
+                if (isLiveChannel) deviceProfile.liveBufferAfterRebufferMs else deviceProfile.vodBufferAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -4181,6 +4220,7 @@ private fun WebplayPlayerScreen(
         if (url.isNotEmpty()) {
             isBuffering = true
             hasAppliedInitialSeek = false
+            WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
             exoPlayer.setMediaItem(mediaSourceItem)
             exoPlayer.prepare()
@@ -4214,6 +4254,7 @@ private fun WebplayPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
+                    WebplayPerfMonitor.markChannelReady(displayTitle)
                     previousWorkingSource = currentSource
                     if (!latestIsLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
@@ -4261,6 +4302,7 @@ private fun WebplayPlayerScreen(
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                 val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                 val detail = if (httpCode != null) "HTTP $httpCode • ${error.errorCodeName}" else error.errorCodeName
+                WebplayPerfMonitor.logPlaybackError(displayTitle, detail)
                 tryFallbackToNextQuality(detail)
             }
         }
