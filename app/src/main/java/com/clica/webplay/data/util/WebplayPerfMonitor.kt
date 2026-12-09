@@ -6,10 +6,19 @@ import android.os.SystemClock
 import android.util.Log
 import coil.Coil
 
+enum class PlaybackErrorCategory(val label: String) {
+    NETWORK("Sem conexão / Rede"),
+    HTTP_AUTH("Acesso negado (HTTP 401/403)"),
+    HTTP_SERVER("Servidor indisponível"),
+    TIMEOUT("Tempo limite excedido"),
+    CODEC("Codec incompatível"),
+    UNKNOWN("Erro de reprodução")
+}
+
 /**
  * Monitor interno leve de desempenho (Logcat tag: WEBPLAY_PERF).
  * Registra tempo de inicialização, tempo de abertura de canal, consumo de RAM,
- * tamanho do cache de imagens e falhas de reprodução sem exibir dados técnicos ao cliente.
+ * tamanho do cache de imagens e falhas de reprodução categorizadas sem exibir dados técnicos ao cliente.
  */
 object WebplayPerfMonitor {
     private const val TAG = "WEBPLAY_PERF"
@@ -63,8 +72,12 @@ object WebplayPerfMonitor {
         Log.i(TAG, "ChannelReady | $channelName | open=${elapsed}ms | avg=${avg}ms (n=$channelTuneCount)")
     }
 
-    fun logPlaybackError(channelName: String, detail: String) {
-        Log.w(TAG, "PlaybackError | $channelName | $detail")
+    fun logPlaybackError(
+        channelName: String,
+        detail: String,
+        category: PlaybackErrorCategory = PlaybackErrorCategory.UNKNOWN
+    ) {
+        Log.w(TAG, "PlaybackError[${category.name}] | $channelName | $detail")
     }
 
     fun logMemorySnapshot(context: Context, reason: String) {
