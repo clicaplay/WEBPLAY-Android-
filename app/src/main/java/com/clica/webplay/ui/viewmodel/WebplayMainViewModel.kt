@@ -19,10 +19,12 @@ import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.repository.WebplaySyncBus
 import com.clica.webplay.data.util.ContentClassifier
+import com.clica.webplay.data.util.DevicePerformanceProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class CategorySortOrder(val label: String) {
@@ -100,8 +102,41 @@ class WebplayMainViewModel(
     private val parentalManager: ParentalControlManager,
     private val sessionManager: WebplaySessionManager,
     private val syncManager: CatalogSyncManager,
-    private val epgRepository: EpgRepository
+    private val epgRepository: EpgRepository,
+    appContext: Context? = null
 ) : ViewModel() {
+
+    private val deviceProfile = appContext?.let { DevicePerformanceProfile.get(it) }
+    private val maxPreviewCacheSize get() = deviceProfile?.maxCategoryPreviewCache ?: 16
+    private val maxDetailsCacheSize get() = deviceProfile?.maxDetailsCacheEntries ?: 24
+    private val maxEpgCacheSize get() = deviceProfile?.maxEpgMemoryEntries ?: 260
+
+    @Volatile
+    private var isPlaybackActive: Boolean = false
+
+    fun setPlaybackActive(active: Boolean) {
+        isPlaybackActive = active
+    }
+
+    /**
+     * Libera caches em memória sob pressão de RAM (chamado pelo onTrimMemory / onLowMemory).
+     */
+    fun trimMemoryCaches(aggressive: Boolean = false) {
+        _categoryPreviews.value = emptyMap()
+        _epgNowNextMap.value = emptyMap()
+        epgRepository.clearMemoryCaches()
+        if (aggressive) {
+            _seriesInfoCache.value = emptyMap()
+            _vodInfoCache.value = emptyMap()
+        } else {
+            if (_seriesInfoCache.value.size > 6) {
+                _seriesInfoCache.value = _seriesInfoCache.value.entries.toList().takeLast(6).associate { it.key to it.value }
+            }
+            if (_vodInfoCache.value.size > 6) {
+                _vodInfoCache.value = _vodInfoCache.value.entries.toList().takeLast(6).associate { it.key to it.value }
+            }
+        }
+    }
 
     val epgSources: StateFlow<List<EpgSourceEntity>> = epgRepository.sourcesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -157,12 +192,15 @@ class WebplayMainViewModel(
     val syncProgressMap = repository.syncProgressMap
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             syncManager.ensureScheduledIfNeeded()
+            // Adia tarefas secundárias para não competir com a abertura imediata do menu principal
+            delay(1200L)
             repository.backfillClassificationIfNeeded()
             if (sessionManager.getToken() != null) {
                 refreshCentralSessionAndServers(syncCatalog = false)
             }
+            delay(1500L)
             syncEpgInBackgroundIfStale()
         }
         viewModelScope.launch {
@@ -605,7 +643,12 @@ class WebplayMainViewModel(
         viewModelScope.launch {
             val items = repository.mediaDao.getCategoryPreview(category, serverId, type, hideAdult, 15)
             val current = _categoryPreviews.value
-            val trimmed = if (current.size > 25) current.entries.drop(10).associate { it.key to it.value } else current
+            val limit = maxPreviewCacheSize
+            val trimmed = if (current.size >= limit) {
+                current.entries.drop((current.size - limit + 4).coerceAtLeast(1)).associate { it.key to it.value }
+            } else {
+                current
+            }
             _categoryPreviews.value = trimmed + (key to items)
         }
     }
@@ -732,7 +775,8 @@ class WebplayMainViewModel(
         viewModelScope.launch {
             try {
                 val result = apiService.fetchVodInfo(server, vodId)
-                _vodInfoCache.value = _vodInfoCache.value + (
+                val base = _vodInfoCache.value.let { m -> if (m.size >= maxDetailsCacheSize) m.entries.drop(4).associate { it.key to it.value } else m }
+                _vodInfoCache.value = base + (
                     key to VodInfoUiState(isLoading = false, data = result, errorMessage = null)
                 )
             } catch (e: Throwable) {
@@ -761,7 +805,8 @@ class WebplayMainViewModel(
         viewModelScope.launch {
             try {
                 val result = apiService.fetchSeriesInfo(server, seriesId)
-                _seriesInfoCache.value = _seriesInfoCache.value + (
+                val base = _seriesInfoCache.value.let { m -> if (m.size >= maxDetailsCacheSize) m.entries.drop(4).associate { it.key to it.value } else m }
+                _seriesInfoCache.value = base + (
                     key to SeriesInfoUiState(isLoading = false, data = result, errorMessage = null)
                 )
             } catch (e: Throwable) {
@@ -976,6 +1021,7 @@ class WebplayMainViewModel(
      * Atualiza o EPG silenciosamente em segundo plano ao abrir o app caso esteja vazio ou vencido.
      */
     fun syncEpgInBackgroundIfStale() {
+        if (isPlaybackActive) return
         val epgFreq = syncManager.state.value.epgFrequency
         if (epgFreq == EpgSyncFrequency.MANUAL) return
         val intervalMs = (epgFreq.intervalHours ?: 12L) * 3600_000L
@@ -1028,7 +1074,12 @@ class WebplayMainViewModel(
         if (channels.isEmpty()) return
         viewModelScope.launch {
             val resolved = epgRepository.getNowAndNextBatch(channels)
-            _epgNowNextMap.value = _epgNowNextMap.value + resolved
+            val merged = _epgNowNextMap.value + resolved
+            _epgNowNextMap.value = if (merged.size > maxEpgCacheSize) {
+                merged.entries.toList().takeLast(maxEpgCacheSize).associate { it.key to it.value }
+            } else {
+                merged
+            }
         }
     }
 
@@ -1150,10 +1201,11 @@ class WebplayViewModelFactory(
     private val parentalManager: ParentalControlManager,
     private val sessionManager: WebplaySessionManager,
     private val syncManager: CatalogSyncManager,
-    private val epgRepository: EpgRepository
+    private val epgRepository: EpgRepository,
+    private val appContext: Context? = null
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return WebplayMainViewModel(repository, parentalManager, sessionManager, syncManager, epgRepository) as T
+        return WebplayMainViewModel(repository, parentalManager, sessionManager, syncManager, epgRepository, appContext) as T
     }
 }
