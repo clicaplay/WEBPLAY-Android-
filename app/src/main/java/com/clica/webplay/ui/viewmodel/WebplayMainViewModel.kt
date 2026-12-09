@@ -248,14 +248,28 @@ class WebplayMainViewModel(
             if (hist.isCompleted || hist.positionMs <= 0L) return@mapNotNull null
             if (hist.lastPlayedServerId !in activeServerIds) return@mapNotNull null
 
-            val resolvedMedia = repository.mediaDao.getItemByCompositeId(hist.contentGroupKey)
+            val normalizedHistTitle = IptvApiService.normalize(hist.title)
+            val parsedTmdbId = if (hist.contentGroupKey.startsWith("tmdb_")) {
+                hist.contentGroupKey.substringAfterLast("_").takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val matchedCompositeId = repository.mediaDao.getItemByCompositeId(hist.contentGroupKey)?.compositeId
+                ?: repository.mediaDao.getCompatibleSources(
+                    tmdbId = parsedTmdbId,
+                    normalizedTitle = normalizedHistTitle,
+                    type = hist.mediaType,
+                    preferredServerId = hist.lastPlayedServerId
+                ).firstOrNull()?.firstOrNull()?.compositeId
+
+            val resolvedMedia = (matchedCompositeId?.let { repository.mediaDao.getItemByCompositeId(it) })
                 ?: MediaItemEntity(
                     compositeId = hist.contentGroupKey,
                     serverId = hist.lastPlayedServerId,
                     remoteStreamId = hist.episodeId ?: hist.contentGroupKey.substringAfterLast("_"),
                     title = hist.title.ifBlank { "Conteúdo" },
-                    normalizedTitle = IptvApiService.normalize(hist.title),
-                    tmdbId = null,
+                    normalizedTitle = normalizedHistTitle,
+                    tmdbId = parsedTmdbId,
                     type = hist.mediaType,
                     category = "",
                     posterUrl = hist.posterUrl,
