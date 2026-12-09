@@ -1,11 +1,13 @@
 package com.clica.webplay
 
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +22,8 @@ import com.clica.webplay.data.local.WebplayEpgDatabase
 import com.clica.webplay.data.local.WebplaySessionManager
 import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.SourceRepository
+import com.clica.webplay.data.util.WebplayImageLoader
+import com.clica.webplay.data.util.WebplayPerfMonitor
 import com.clica.webplay.ui.screens.IntroSplashScreen
 import com.clica.webplay.ui.screens.WebplayAuthScreen
 import com.clica.webplay.ui.screens.WebplayRootApp
@@ -55,6 +59,9 @@ class MainActivity : ComponentActivity() {
         private var introPlayedInSession: Boolean = false
     }
 
+    private var activeViewModel: WebplayMainViewModel? = null
+    private var epgRepositoryRef: EpgRepository? = null
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (WebplayRemoteKeyDispatcher.dispatch(event)) {
             return true
@@ -62,12 +69,40 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        WebplayImageLoader.trimMemory(applicationContext, level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+            epgRepositoryRef?.clearMemoryCaches()
+            activeViewModel?.trimMemoryCaches(aggressive = aggressive)
+            WebplayPerfMonitor.logMemorySnapshot(applicationContext, "trim_$level")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        WebplayImageLoader.trimMemory(applicationContext, ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        epgRepositoryRef?.clearMemoryCaches()
+        activeViewModel?.trimMemoryCaches(aggressive = true)
+        WebplayPerfMonitor.logMemorySnapshot(applicationContext, "low_memory")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        WebplayPerfMonitor.markAppStart(applicationContext)
+        WebplayImageLoader.init(applicationContext)
 
         val db = WebplayDatabase.getInstance(applicationContext)
         val epgDb = WebplayEpgDatabase.getInstance(applicationContext)
         val epgRepository = EpgRepository(epgDb.epgDao())
+        epgRepositoryRef = epgRepository
+
         val repository = SourceRepository(
             serverDao = db.serverDao(),
             mediaDao = db.mediaDao(),
@@ -99,10 +134,16 @@ class MainActivity : ComponentActivity() {
                         parentalManager = parentalManager,
                         sessionManager = sessionManager,
                         syncManager = syncManager,
-                        epgRepository = epgRepository
+                        epgRepository = epgRepository,
+                        appContext = applicationContext
                     )
                 )
+                activeViewModel = vm
                 val sessionState by vm.sessionState.collectAsState()
+
+                LaunchedEffect(Unit) {
+                    WebplayPerfMonitor.markFirstFrameReady(applicationContext)
+                }
 
                 when {
                     showIntro -> {
