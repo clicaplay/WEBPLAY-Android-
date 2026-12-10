@@ -258,13 +258,20 @@ internal fun LiveChannelsScreen(
             epgClockMs = System.currentTimeMillis()
         }
     }
+    val configuration = LocalConfiguration.current
+    val isTvOrLargeScreen = configuration.screenWidthDp >= 600
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
 
     val channelCategories = remember(homeState.categories) {
-        homeState.categories.map { it.category }.distinct()
+        homeState.categories.distinctBy { it.category }
+    }
+
+    BackHandler(enabled = showMobileCategoriesDrawer) {
+        showMobileCategoriesDrawer = false
     }
 
     suspend fun loadPage(reset: Boolean) {
@@ -289,111 +296,149 @@ internal fun LiveChannelsScreen(
         loadPage(reset = true)
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-                }
-                Text(
-                    text = "Canais ao Vivo",
-                    color = Color.White,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Black
+    Box(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isTvOrLargeScreen && channelCategories.isNotEmpty()) {
+                LeftCategorySidebar(
+                    sectionTitle = "CATEGORIAS • CANAIS",
+                    categories = channelCategories,
+                    activeCategoryName = selectedCategory,
+                    onSelectAll = { selectedCategory = null },
+                    onSelectCategory = { cat -> selectedCategory = cat },
+                    modifier = Modifier.width(214.dp)
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = onOpenGuide,
-                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().background(BgDeepBlack)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Guia TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                IconButton(onClick = onOpenSearch) {
-                    Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
-                }
-            }
-        }
-
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                PremiumFilterPill(
-                    text = "Todos Servidores",
-                    selected = selectedServerId == null,
-                    onClick = { onSelectServer(null) }
-                )
-            }
-            items(servers.filter { it.isActive }) { srv ->
-                PremiumFilterPill(
-                    text = srv.customName,
-                    selected = selectedServerId == srv.id,
-                    statusOnline = srv.connectionStatus == ConnectionStatus.ONLINE,
-                    onClick = { onSelectServer(srv.id) }
-                )
-            }
-        }
-
-        if (channelCategories.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    PremiumFilterPill(
-                        text = "Todas Categorias",
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null }
-                    )
-                }
-                items(channelCategories) { cat ->
-                    PremiumFilterPill(
-                        text = cat,
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat }
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        if (channels.isEmpty() && !isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhum canal ao vivo encontrado.", color = TextSecondary)
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(channels, key = { _, ch -> ch.compositeId }) { idx, ch ->
-                    if (idx >= channels.size - 6 && hasMore && !isLoading) {
-                        LaunchedEffect(channels.size) { loadPage(reset = false) }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Canais ao Vivo",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (selectedCategory != null) {
+                                Text(
+                                    text = selectedCategory!!,
+                                    color = AccentRed,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
-                    val isFav = viewModel.contentGroupKey(ch) in favoriteKeys
-                    LiveChannelRowCard(
-                        channel = ch,
-                        epgInfo = epgNowNextMap[ch.compositeId],
-                        nowMs = epgClockMs,
-                        isFavorite = isFav,
-                        onToggleFavorite = { onToggleFavorite(ch) },
-                        onClick = { onPlayChannel(ch) }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!isTvOrLargeScreen && channelCategories.isNotEmpty()) {
+                            IconButton(onClick = { showMobileCategoriesDrawer = true }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Categorias", tint = Color.White)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenGuide,
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Guia TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
+                        }
+                    }
                 }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        PremiumFilterPill(
+                            text = "Todos Servidores",
+                            selected = selectedServerId == null,
+                            onClick = { onSelectServer(null) }
+                        )
+                    }
+                    items(servers.filter { it.isActive }) { srv ->
+                        PremiumFilterPill(
+                            text = srv.customName,
+                            selected = selectedServerId == srv.id,
+                            statusOnline = srv.connectionStatus == ConnectionStatus.ONLINE,
+                            onClick = { onSelectServer(srv.id) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (channels.isEmpty() && !isLoading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Nenhum canal ao vivo encontrado.", color = TextSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(channels, key = { _, ch -> ch.compositeId }) { idx, ch ->
+                            if (idx >= channels.size - 6 && hasMore && !isLoading) {
+                                LaunchedEffect(channels.size) { loadPage(reset = false) }
+                            }
+                            val isFav = viewModel.contentGroupKey(ch) in favoriteKeys
+                            LiveChannelRowCard(
+                                channel = ch,
+                                epgInfo = epgNowNextMap[ch.compositeId],
+                                nowMs = epgClockMs,
+                                isFavorite = isFav,
+                                onToggleFavorite = { onToggleFavorite(ch) },
+                                onClick = { onPlayChannel(ch) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!isTvOrLargeScreen && showMobileCategoriesDrawer && channelCategories.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable { showMobileCategoriesDrawer = false }
+            ) {
+                LeftCategorySidebar(
+                    sectionTitle = "CATEGORIAS • CANAIS",
+                    categories = channelCategories,
+                    activeCategoryName = selectedCategory,
+                    onSelectAll = {
+                        selectedCategory = null
+                        showMobileCategoriesDrawer = false
+                    },
+                    onSelectCategory = { cat ->
+                        selectedCategory = cat
+                        showMobileCategoriesDrawer = false
+                    },
+                    modifier = Modifier
+                        .width(250.dp)
+                        .align(Alignment.CenterStart)
+                        .clickable(enabled = false) {}
+                )
             }
         }
     }
