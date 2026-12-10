@@ -130,6 +130,8 @@ internal fun StreamingHomeScreen(
     onOpenInfo: (MediaItemEntity) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenServers: () -> Unit,
+    onOpenGuide: () -> Unit = {},
+    onOpenCategoriesDrawer: (() -> Unit)? = null,
     onQuickPlay: (MediaItemEntity) -> Unit
 ) {
     val heroSeed = remember(section) { (System.currentTimeMillis() / 1000L).toInt() }
@@ -158,7 +160,13 @@ internal fun StreamingHomeScreen(
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
         item(key = "hero_banner") {
-            Box(modifier = Modifier.fillMaxWidth().height(430.dp)) {
+            val cfg = LocalConfiguration.current
+            val heroHeight = when {
+                cfg.screenWidthDp >= 900 -> 300.dp
+                cfg.screenWidthDp >= 600 -> 280.dp
+                else -> 360.dp
+            }
+            Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 if (featuredItem != null) {
                     HeroBannerContent(
                         item = featuredItem,
@@ -258,7 +266,15 @@ internal fun StreamingHomeScreen(
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (onOpenCategoriesDrawer != null) {
+                            IconButton(onClick = onOpenCategoriesDrawer) {
+                                Icon(Icons.Default.Menu, contentDescription = "Categorias", tint = Color.White)
+                            }
+                        }
+                        IconButton(onClick = onOpenGuide) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = "Guia TV", tint = Color.White)
+                        }
                         IconButton(onClick = onOpenSearch) {
                             Icon(Icons.Default.Search, contentDescription = "Buscar", tint = Color.White)
                         }

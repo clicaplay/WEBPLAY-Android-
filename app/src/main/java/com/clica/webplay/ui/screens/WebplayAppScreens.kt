@@ -116,6 +116,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     var currentSection by remember { mutableStateOf(NavSection.HOME) }
     var showSearchOverlay by remember { mutableStateOf(false) }
+    var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var activeCategoryName by remember { mutableStateOf<String?>(null) }
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
@@ -133,6 +134,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 activePlaybackTitle = null
             }
             selectedItem != null -> selectedItem = null
+            showMobileCategoriesDrawer -> showMobileCategoriesDrawer = false
             showSearchOverlay -> showSearchOverlay = false
             activeCategoryName != null -> activeCategoryName = null
             currentSection != NavSection.HOME -> {
@@ -405,6 +407,13 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         onOpenInfo = { selectedItem = it },
                                         onOpenSearch = { showSearchOverlay = true },
                                         onOpenServers = { currentSection = NavSection.SERVERS },
+                                        onOpenGuide = {
+                                            currentSection = NavSection.GUIDE
+                                            viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+                                        },
+                                        onOpenCategoriesDrawer = if (!isTvOrLargeScreen && state.categories.isNotEmpty()) {
+                                            { showMobileCategoriesDrawer = true }
+                                        } else null,
                                         onQuickPlay = { item -> handleItemClick(item) }
                                     )
                                 }
@@ -424,49 +433,92 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 }
             }
 
-            if (isTvOrLargeScreen) {
-                Row(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
-                    TvSideNavigationRail(
-                        currentSection = currentSection,
-                        onSelectSection = { sec ->
-                            showSearchOverlay = false
-                            activeCategoryName = null
-                            currentSection = sec
-                            when (sec) {
-                                NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
-                                NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
-                                NavSection.CHANNELS, NavSection.GUIDE -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
-                                NavSection.HOME -> viewModel.selectMediaTypeFilter(null)
-                                else -> Unit
-                            }
-                        },
-                        onOpenSearch = { showSearchOverlay = true }
-                    )
-                    mainContent(Modifier.weight(1f).fillMaxHeight())
+            val isCatalogSection = currentSection in setOf(NavSection.HOME, NavSection.MOVIES, NavSection.SERIES)
+            val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay && state.categories.isNotEmpty()
+            val categorySidebarTitle = when (currentSection) {
+                NavSection.MOVIES -> "CATEGORIAS • FILMES"
+                NavSection.SERIES -> "CATEGORIAS • SÉRIES"
+                else -> "CATEGORIAS"
+            }
+
+            fun navigateToSection(sec: NavSection) {
+                showSearchOverlay = false
+                showMobileCategoriesDrawer = false
+                activeCategoryName = null
+                currentSection = sec
+                when (sec) {
+                    NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
+                    NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
+                    NavSection.CHANNELS, NavSection.GUIDE -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
+                    NavSection.HOME -> viewModel.selectMediaTypeFilter(null)
+                    else -> Unit
                 }
-            } else {
-                Scaffold(
-                    containerColor = BgDeepBlack,
-                    bottomBar = {
-                        if (!showSearchOverlay) {
-                            WebplayBottomBar(
-                                currentSection = currentSection,
-                                onSelectSection = { sec ->
+            }
+
+            Scaffold(
+                containerColor = BgDeepBlack,
+                bottomBar = {
+                    if (!showSearchOverlay) {
+                        WebplayBottomBar(
+                            currentSection = currentSection,
+                            isLargeScreen = isTvOrLargeScreen,
+                            onSelectSection = { navigateToSection(it) },
+                            onOpenSearch = { showSearchOverlay = true }
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .background(BgDeepBlack)
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (showFixedCategorySidebar) {
+                            LeftCategorySidebar(
+                                sectionTitle = categorySidebarTitle,
+                                categories = state.categories,
+                                activeCategoryName = activeCategoryName,
+                                onSelectAll = { activeCategoryName = null },
+                                onSelectCategory = { catName ->
+                                    activeCategoryName = catName
+                                    viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                                },
+                                modifier = Modifier.width(214.dp)
+                            )
+                        }
+                        mainContent(Modifier.weight(1f).fillMaxHeight())
+                    }
+
+                    // Gaveta lateral esquerda recolhível para Categorias em celulares (modo retrato)
+                    if (!isTvOrLargeScreen && showMobileCategoriesDrawer && isCatalogSection && state.categories.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .clickable { showMobileCategoriesDrawer = false }
+                        ) {
+                            LeftCategorySidebar(
+                                sectionTitle = categorySidebarTitle,
+                                categories = state.categories,
+                                activeCategoryName = activeCategoryName,
+                                onSelectAll = {
                                     activeCategoryName = null
-                                    currentSection = sec
-                                    when (sec) {
-                                        NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
-                                        NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)
-                                        NavSection.CHANNELS, NavSection.GUIDE -> viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
-                                        NavSection.HOME -> viewModel.selectMediaTypeFilter(null)
-                                        else -> Unit
-                                    }
-                                }
+                                    showMobileCategoriesDrawer = false
+                                },
+                                onSelectCategory = { catName ->
+                                    activeCategoryName = catName
+                                    showMobileCategoriesDrawer = false
+                                    viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                                },
+                                modifier = Modifier
+                                    .width(250.dp)
+                                    .align(Alignment.CenterStart)
+                                    .clickable(enabled = false) {}
                             )
                         }
                     }
-                ) { innerPadding ->
-                    mainContent(Modifier.padding(innerPadding))
                 }
             }
         }
@@ -1057,39 +1109,139 @@ private fun TvRailActionButton(
 @Composable
 private fun WebplayBottomBar(
     currentSection: NavSection,
-    onSelectSection: (NavSection) -> Unit
+    isLargeScreen: Boolean,
+    onSelectSection: (NavSection) -> Unit,
+    onOpenSearch: () -> Unit
 ) {
-    NavigationBar(
-        containerColor = BgGraphite,
-        tonalElevation = 0.dp
+    val visibleSections = remember(isLargeScreen) {
+        if (isLargeScreen) {
+            NavSection.entries
+        } else {
+            listOf(
+                NavSection.HOME,
+                NavSection.MOVIES,
+                NavSection.SERIES,
+                NavSection.CHANNELS,
+                NavSection.MY_LIST
+            )
+        }
+    }
+
+    Surface(
+        color = BgGraphite,
+        shadowElevation = 10.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(width = 1.dp, color = BorderSubtle.copy(alpha = 0.7f))
     ) {
-        NavSection.entries.forEach { sec ->
-            val selected = currentSection == sec
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectSection(sec) },
-                icon = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = if (isLargeScreen) 16.dp else 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            visibleSections.forEach { sec ->
+                val selected = currentSection == sec
+                val interactionSource = remember { MutableInteractionSource() }
+                val isFocused by interactionSource.collectIsFocusedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (isFocused) 1.07f else 1f,
+                    animationSpec = tween(140),
+                    label = "bottomNavScale"
+                )
+                val shortLabel = if (!isLargeScreen && sec == NavSection.MY_LIST) "Lista" else sec.label
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 3.dp)
+                        .scale(scale)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            when {
+                                isFocused -> AccentRed
+                                selected -> AccentRed.copy(alpha = 0.18f)
+                                else -> Color.Transparent
+                            }
+                        )
+                        .border(
+                            width = if (isFocused) 2.dp else if (selected) 1.dp else 0.dp,
+                            color = when {
+                                isFocused -> Color.White
+                                selected -> AccentRed.copy(alpha = 0.7f)
+                                else -> Color.Transparent
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable(interactionSource = interactionSource, indication = null) {
+                            onSelectSection(sec)
+                        }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Icon(
                         imageVector = sec.icon,
-                        contentDescription = sec.label
+                        contentDescription = sec.label,
+                        tint = when {
+                            isFocused -> Color.White
+                            selected -> AccentRed
+                            else -> TextSecondary
+                        },
+                        modifier = Modifier.size(if (isLargeScreen) 21.dp else 20.dp)
                     )
-                },
-                label = {
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = sec.label,
-                        fontSize = 10.sp,
+                        text = shortLabel,
+                        color = if (isFocused || selected) Color.White else TextSecondary,
+                        fontSize = if (isLargeScreen) 11.sp else 10.sp,
+                        fontWeight = if (isFocused || selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = AccentRed,
-                    selectedTextColor = Color.White,
-                    unselectedIconColor = TextSecondary,
-                    unselectedTextColor = TextSecondary,
-                    indicatorColor = AccentRed.copy(alpha = 0.16f)
+                }
+            }
+
+            if (isLargeScreen) {
+                val searchInteraction = remember { MutableInteractionSource() }
+                val isSearchFocused by searchInteraction.collectIsFocusedAsState()
+                val searchScale by animateFloatAsState(
+                    targetValue = if (isSearchFocused) 1.07f else 1f,
+                    animationSpec = tween(140),
+                    label = "bottomSearchScale"
                 )
-            )
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .scale(searchScale)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSearchFocused) AccentRed else BgGraphiteLight)
+                        .border(
+                            width = if (isSearchFocused) 2.dp else 1.dp,
+                            color = if (isSearchFocused) Color.White else BorderSubtle,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable(interactionSource = searchInteraction, indication = null, onClick = onOpenSearch)
+                        .padding(vertical = 6.dp, horizontal = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Buscar",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Buscar",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

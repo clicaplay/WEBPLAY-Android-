@@ -190,25 +190,29 @@ internal fun PosterMediaCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLargeScreen = configuration.screenWidthDp >= 600
+    val cardWidth = if (isLargeScreen) 138.dp else 114.dp
+    val cardHeight = if (isLargeScreen) 202.dp else 168.dp
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(150), label = "posterScale")
 
     Column(
         modifier = Modifier
-            .width(124.dp)
+            .width(cardWidth)
             .scale(scale)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(182.dp)
+                .height(cardHeight)
                 .clip(RoundedCornerShape(10.dp))
                 .background(BgGraphite)
                 .border(
-                    width = if (isFocused) 2.dp else 1.dp,
-                    color = if (isFocused) AccentRed else BorderSubtle,
+                    width = if (isFocused) 2.5.dp else 1.dp,
+                    color = if (isFocused) Color.White else BorderSubtle,
                     shape = RoundedCornerShape(10.dp)
                 )
         ) {
@@ -484,4 +488,139 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+
+@Composable
+internal fun LeftCategorySidebar(
+    sectionTitle: String,
+    categories: List<CategoryCountItem>,
+    activeCategoryName: String?,
+    onSelectAll: () -> Unit,
+    onSelectCategory: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .background(BgGraphite)
+            .border(width = 1.dp, color = BorderSubtle.copy(alpha = 0.6f))
+            .padding(vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AccentRed),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Category,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = sectionTitle,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.6.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        HorizontalDivider(
+            color = BorderSubtle,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item(key = "cat_sidebar_all") {
+                CategorySidebarRow(
+                    label = "Destaques",
+                    count = null,
+                    selected = activeCategoryName == null,
+                    onClick = onSelectAll
+                )
+            }
+            items(categories, key = { "cat_side_${it.category}" }) { cat ->
+                CategorySidebarRow(
+                    label = cat.category,
+                    count = cat.itemCount,
+                    selected = activeCategoryName == cat.category,
+                    onClick = { onSelectCategory(cat.category) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategorySidebarRow(
+    label: String,
+    count: Int?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isFocused -> AccentRed
+                    selected -> AccentRed.copy(alpha = 0.24f)
+                    else -> Color.Transparent
+                }
+            )
+            .border(
+                width = if (isFocused) 2.dp else if (selected) 1.dp else 0.dp,
+                color = when {
+                    isFocused -> Color.White
+                    selected -> AccentRed
+                    else -> Color.Transparent
+                },
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            color = if (isFocused || selected) Color.White else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (isFocused || selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (count != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = count.toString(),
+                color = if (isFocused) Color.White else TextSecondary.copy(alpha = 0.75f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
 }
