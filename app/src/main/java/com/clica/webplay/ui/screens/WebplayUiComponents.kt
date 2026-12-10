@@ -1,0 +1,487 @@
+package com.clica.webplay.ui.screens
+
+import android.app.Activity
+import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.text.format.DateUtils
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.clica.webplay.data.util.DevicePerformanceProfile
+import com.clica.webplay.data.util.PlaybackErrorCategory
+import com.clica.webplay.data.util.WebplayPerfMonitor
+import coil.request.ImageRequest
+import com.clica.webplay.WebplayRemoteKeyDispatcher
+import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.remote.SyncMediaPhase
+import com.clica.webplay.data.repository.ChannelEpgNowNext
+import com.clica.webplay.data.repository.EpgRepository
+import com.clica.webplay.data.repository.GlobalSyncBannerState
+import com.clica.webplay.data.repository.SyncProgressState
+import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+
+
+internal val BgDeepBlack = Color(0xFF08080A)
+
+internal val BgGraphite = Color(0xFF141418)
+
+internal val BgGraphiteLight = Color(0xFF1E1E24)
+
+internal val AccentRed = Color(0xFFE50914)
+
+internal val TextSecondary = Color(0xFFB3B3BC)
+
+internal val BorderSubtle = Color(0xFF2A2A34)
+
+internal val StatusOnline = Color(0xFF22C55E)
+
+internal val StatusOffline = Color(0xFFEF4444)
+
+enum class NavSection(val label: String, val icon: ImageVector) {
+    HOME("Início", Icons.Default.Home),
+    MOVIES("Filmes", Icons.Default.Movie),
+    SERIES("Séries", Icons.Default.Tv),
+    CHANNELS("Canais", Icons.Default.LiveTv),
+    GUIDE("Guia TV", Icons.Default.CalendarMonth),
+    MY_LIST("Minha Lista", Icons.Default.Bookmark),
+    SERVERS("Servidores", Icons.Default.Dns)
+}
+
+@Composable
+internal fun PremiumFilterPill(
+    text: String,
+    selected: Boolean,
+    statusOnline: Boolean? = null,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = when {
+                    isFocused -> AccentRed
+                    selected -> AccentRed.copy(alpha = 0.8f)
+                    else -> BorderSubtle
+                },
+                shape = RoundedCornerShape(20.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        color = if (selected) AccentRed else BgGraphite,
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (statusOnline != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(
+                            color = if (statusOnline) StatusOnline else StatusOffline,
+                            shape = CircleShape
+                        )
+                )
+            }
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PosterMediaCard(
+    item: MediaItemEntity,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(150), label = "posterScale")
+
+    Column(
+        modifier = Modifier
+            .width(124.dp)
+            .scale(scale)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(182.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(BgGraphite)
+                .border(
+                    width = if (isFocused) 2.dp else 1.dp,
+                    color = if (isFocused) AccentRed else BorderSubtle,
+                    shape = RoundedCornerShape(10.dp)
+                )
+        ) {
+            if (!item.posterUrl.isNullOrBlank()) {
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                MediaFallbackIcon(item.type)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.title,
+            color = if (isFocused) Color.White else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+internal fun MediaFallbackIcon(type: MediaType) {
+    val icon = when (type) {
+        MediaType.MOVIE -> Icons.Default.Movie
+        MediaType.SERIES -> Icons.Default.Tv
+        MediaType.LIVE_CHANNEL -> Icons.Default.LiveTv
+    }
+    Box(
+        modifier = Modifier.fillMaxSize().background(BgGraphiteLight),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = TextSecondary.copy(alpha = 0.65f),
+            modifier = Modifier.size(34.dp)
+        )
+    }
+}
+
+@Composable
+internal fun GlobalSyncBannerHost(
+    viewModel: WebplayMainViewModel,
+    modifier: Modifier = Modifier
+) {
+    val banner by viewModel.globalSyncBanner.collectAsState()
+
+    LaunchedEffect(banner.isSuccess, banner.updatedAt) {
+        if (banner.isVisible && banner.isSuccess && !banner.isSyncing) {
+            delay(4500L)
+            viewModel.dismissSyncBanner()
+        }
+    }
+
+    SmartCatalogSyncBanner(
+        banner = banner,
+        onDismiss = viewModel::dismissSyncBanner,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SmartCatalogSyncBanner(
+    banner: GlobalSyncBannerState,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = banner.isVisible,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(220)),
+        modifier = modifier
+    ) {
+        val borderColor = when {
+            banner.isSuccess -> StatusOnline.copy(alpha = 0.7f)
+            banner.isError -> StatusOffline.copy(alpha = 0.7f)
+            else -> AccentRed.copy(alpha = 0.7f)
+        }
+        Surface(
+            color = BgGraphite.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when {
+                        banner.isSyncing -> {
+                            val pct = banner.progressPercent
+                            if (pct != null) {
+                                CircularProgressIndicator(
+                                    progress = { pct },
+                                    color = AccentRed,
+                                    trackColor = BgGraphiteLight,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = AccentRed,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        banner.isSuccess -> {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = StatusOnline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = StatusOffline,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = banner.headline,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val pct = banner.progressPercent
+                            if (banner.isSyncing && pct != null) {
+                                Text(
+                                    text = "${(pct * 100).toInt().coerceIn(0, 100)}%",
+                                    color = AccentRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        if (banner.detail.isNotBlank()) {
+                            Text(
+                                text = banner.detail,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (!banner.isSyncing) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Fechar",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (banner.isSyncing) {
+                    Spacer(Modifier.height(7.dp))
+                    val pct = banner.progressPercent
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = { pct },
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = AccentRed,
+                            trackColor = BgGraphiteLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SyncPhaseChip(
+                            label = "Canais",
+                            count = banner.channelsCount,
+                            active = banner.activePhase == SyncMediaPhase.LIVE_CHANNELS,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SyncPhaseChip(
+                            label = "Filmes",
+                            count = banner.moviesCount,
+                            active = banner.activePhase == SyncMediaPhase.MOVIES,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SyncPhaseChip(
+                            label = "Séries",
+                            count = banner.seriesCount,
+                            active = banner.activePhase == SyncMediaPhase.SERIES,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncPhaseChip(
+    label: String,
+    count: Int,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (active) AccentRed.copy(alpha = 0.22f) else BgGraphiteLight,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, if (active) AccentRed else BorderSubtle),
+        modifier = modifier
+    ) {
+        Text(
+            text = if (count > 0) "$label: $count" else label,
+            color = if (active) Color.White else TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

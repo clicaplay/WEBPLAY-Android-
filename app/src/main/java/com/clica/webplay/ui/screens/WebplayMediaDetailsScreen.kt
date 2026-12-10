@@ -1,0 +1,740 @@
+package com.clica.webplay.ui.screens
+
+import android.app.Activity
+import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.text.format.DateUtils
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.clica.webplay.data.util.DevicePerformanceProfile
+import com.clica.webplay.data.util.PlaybackErrorCategory
+import com.clica.webplay.data.util.WebplayPerfMonitor
+import coil.request.ImageRequest
+import com.clica.webplay.WebplayRemoteKeyDispatcher
+import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.remote.SyncMediaPhase
+import com.clica.webplay.data.repository.ChannelEpgNowNext
+import com.clica.webplay.data.repository.EpgRepository
+import com.clica.webplay.data.repository.GlobalSyncBannerState
+import com.clica.webplay.data.repository.SyncProgressState
+import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+
+
+@Composable
+internal fun MediaDetailsScreen(
+    mediaItem: MediaItemEntity,
+    compatibleSources: List<ContentSourceUiModel>,
+    watchHistory: WatchHistoryEntity?,
+    isInMyList: Boolean,
+    seriesInfoCache: Map<String, com.clica.webplay.ui.viewmodel.SeriesInfoUiState>,
+    vodInfoCache: Map<String, com.clica.webplay.ui.viewmodel.VodInfoUiState>,
+    onLoadSeriesInfo: (Long, String, Boolean) -> Unit,
+    onLoadVodInfo: (Long, String, Boolean) -> Unit,
+    onToggleMyList: () -> Unit,
+    onRegisterEpisode: (SeriesEpisodeItem) -> Unit = {},
+    onPlayFromSource: (ContentSourceUiModel, Long, String?) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedSource by remember(mediaItem, compatibleSources) {
+        mutableStateOf(
+            compatibleSources.firstOrNull { it.serverId == mediaItem.serverId }
+                ?: compatibleSources.firstOrNull()
+                ?: ContentSourceUiModel(
+                    compositeId = mediaItem.compositeId,
+                    serverId = mediaItem.serverId,
+                    serverName = "Servidor #${mediaItem.serverId}",
+                    connectionStatus = ConnectionStatus.ONLINE,
+                    isAvailable = mediaItem.isAvailable,
+                    streamUrl = mediaItem.streamUrl
+                )
+        )
+    }
+
+    val activeServerId = selectedSource?.serverId ?: mediaItem.serverId
+    val seriesKey = "${activeServerId}_${mediaItem.remoteStreamId}"
+    val vodKey = "${activeServerId}_${mediaItem.remoteStreamId}"
+
+    val seriesState = seriesInfoCache[seriesKey]
+    val vodState = vodInfoCache[vodKey]
+
+    LaunchedEffect(mediaItem.compositeId, activeServerId) {
+        when (mediaItem.type) {
+            MediaType.SERIES -> onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, false)
+            MediaType.MOVIE -> onLoadVodInfo(activeServerId, mediaItem.remoteStreamId, false)
+            else -> Unit
+        }
+    }
+
+    val synopsis = remember(mediaItem, seriesState, vodState) {
+        when (mediaItem.type) {
+            MediaType.SERIES -> seriesState?.data?.synopsis
+            MediaType.MOVIE -> vodState?.data?.synopsis
+            else -> null
+        }?.takeIf { it.isNotBlank() }
+    }
+
+    val bannerUrl = remember(mediaItem, seriesState, vodState) {
+        when (mediaItem.type) {
+            MediaType.SERIES -> seriesState?.data?.coverUrl ?: mediaItem.posterUrl
+            MediaType.MOVIE -> vodState?.data?.backdropUrl ?: vodState?.data?.posterUrl ?: mediaItem.posterUrl
+            else -> mediaItem.posterUrl
+        }
+    }
+
+    val metadataChips = remember(mediaItem, seriesState, vodState) {
+        buildList {
+            add(mediaItem.type.label)
+            if (mediaItem.category.isNotBlank()) add(mediaItem.category)
+            if (mediaItem.type == MediaType.MOVIE) {
+                vodState?.data?.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
+                vodState?.data?.duration?.takeIf { it.isNotBlank() }?.let { add(it) }
+                vodState?.data?.ageRating?.takeIf { it.isNotBlank() }?.let { add(it) }
+                vodState?.data?.rating?.takeIf { it.isNotBlank() && it != "0" }?.let { add("★ $it") }
+            } else if (mediaItem.type == MediaType.SERIES) {
+                seriesState?.data?.releaseDate?.takeIf { it.isNotBlank() }?.let { add(it.take(4)) }
+                seriesState?.data?.rating?.takeIf { it.isNotBlank() && it != "0" }?.let { add("★ $it") }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(BgDeepBlack),
+        contentPadding = PaddingValues(bottom = 32.dp)
+    ) {
+        item {
+            Box(modifier = Modifier.fillMaxWidth().height(270.dp)) {
+                if (!bannerUrl.isNullOrBlank()) {
+                    val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(bannerUrl)
+                            .size(perf.bannerWidthPx, perf.bannerHeightPx)
+                            .crossfade(perf.enableCrossfade)
+                            .build(),
+                        contentDescription = mediaItem.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize().background(BgGraphite))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.45f),
+                                0.65f to Color.Black.copy(alpha = 0.55f),
+                                1.0f to BgDeepBlack
+                            )
+                        )
+                )
+
+                run {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    val isBackFocused by backInteraction.collectIsFocusedAsState()
+                    val backScale by animateFloatAsState(if (isBackFocused) 1.12f else 1f, tween(140), label = "detBackScale")
+                    IconButton(
+                        onClick = onBack,
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .align(Alignment.TopStart)
+                            .scale(backScale)
+                            .background(
+                                if (isBackFocused) AccentRed else Color.Black.copy(alpha = 0.65f),
+                                CircleShape
+                            )
+                            .border(
+                                width = if (isBackFocused) 2.5.dp else 1.dp,
+                                color = if (isBackFocused) Color.White else BorderSubtle,
+                                shape = CircleShape
+                            )
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(
+                    text = mediaItem.title,
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Black
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(metadataChips) { chip ->
+                        Surface(
+                            color = BgGraphite,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, BorderSubtle)
+                        ) {
+                            Text(
+                                text = chip,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                val playBtnInteraction = remember { MutableInteractionSource() }
+                val isPlayBtnFocused by playBtnInteraction.collectIsFocusedAsState()
+                val playBtnScale by animateFloatAsState(if (isPlayBtnFocused) 1.04f else 1f, tween(140), label = "detPlayScale")
+
+                val listBtnInteraction = remember { MutableInteractionSource() }
+                val isListBtnFocused by listBtnInteraction.collectIsFocusedAsState()
+                val listBtnScale by animateFloatAsState(if (isListBtnFocused) 1.04f else 1f, tween(140), label = "detListScale")
+
+                if (mediaItem.type != MediaType.SERIES) {
+                    val resumeMs = watchHistory?.positionMs ?: 0L
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs, mediaItem.title) } },
+                            enabled = selectedSource?.isAvailable == true,
+                            interactionSource = playBtnInteraction,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            border = if (isPlayBtnFocused) BorderStroke(2.5.dp, Color.White) else null,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f).height(50.dp).scale(playBtnScale)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR AGORA",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onToggleMyList,
+                            interactionSource = listBtnInteraction,
+                            border = BorderStroke(
+                                width = if (isListBtnFocused) 2.5.dp else 1.dp,
+                                color = if (isListBtnFocused) Color.White else BorderSubtle
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isListBtnFocused) AccentRed.copy(alpha = 0.25f) else BgGraphite
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(50.dp).scale(listBtnScale)
+                        ) {
+                            Icon(
+                                imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                                contentDescription = null,
+                                tint = if (isInMyList || isListBtnFocused) AccentRed else Color.White
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isInMyList) "Na Lista" else "Minha Lista",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (resumeMs > 0L && watchHistory != null && watchHistory.durationMs > 0L) {
+                        Spacer(Modifier.height(8.dp))
+                        val minsLeft = ((watchHistory.durationMs - resumeMs) / 60000L).coerceAtLeast(1L)
+                        Text(
+                            text = "Parou em ${DateUtils.formatElapsedTime(resumeMs / 1000L)} • ~${minsLeft} min restantes",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    val allEpisodes = remember(seriesState?.data) {
+                        seriesState?.data?.seasons.orEmpty().flatMap { it.episodes }
+                    }
+                    val targetSeriesEpisode = remember(watchHistory, allEpisodes) {
+                        when {
+                            watchHistory != null && !watchHistory.isCompleted &&
+                                watchHistory.seasonNumber != null && watchHistory.episodeNumber != null -> {
+                                allEpisodes.firstOrNull {
+                                    it.seasonNumber == watchHistory.seasonNumber &&
+                                        it.episodeNumber == watchHistory.episodeNumber
+                                }
+                            }
+                            watchHistory != null && watchHistory.isCompleted &&
+                                watchHistory.nextSeasonNumber != null && watchHistory.nextEpisodeNumber != null -> {
+                                allEpisodes.firstOrNull {
+                                    it.seasonNumber == watchHistory.nextSeasonNumber &&
+                                        it.episodeNumber == watchHistory.nextEpisodeNumber
+                                }
+                            }
+                            else -> allEpisodes.firstOrNull()
+                        }
+                    }
+                    val hasSavedResume = watchHistory != null &&
+                        !watchHistory.isCompleted &&
+                        watchHistory.seasonNumber != null &&
+                        watchHistory.episodeNumber != null
+                    val seriesActionLabel = when {
+                        hasSavedResume -> "CONTINUAR T${watchHistory!!.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')}"
+                        watchHistory?.isCompleted == true &&
+                            watchHistory.nextSeasonNumber != null &&
+                            watchHistory.nextEpisodeNumber != null ->
+                            "PRÓXIMO T${watchHistory.nextSeasonNumber}E${watchHistory.nextEpisodeNumber.toString().padStart(2, '0')}"
+                        targetSeriesEpisode != null ->
+                            "ASSISTIR T${targetSeriesEpisode.seasonNumber}E${targetSeriesEpisode.episodeNumber.toString().padStart(2, '0')}"
+                        else -> null
+                    }
+                    val fallbackStreamUrl = watchHistory?.nextEpisodeStreamUrl?.takeIf { it.isNotBlank() }
+                    val canQuickResumeSeries = targetSeriesEpisode != null || (hasSavedResume && fallbackStreamUrl != null)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (seriesActionLabel != null && canQuickResumeSeries) {
+                            Button(
+                                onClick = {
+                                    val baseSource = selectedSource ?: ContentSourceUiModel(
+                                        compositeId = mediaItem.compositeId,
+                                        serverId = mediaItem.serverId,
+                                        serverName = "Servidor #${mediaItem.serverId}",
+                                        connectionStatus = ConnectionStatus.ONLINE,
+                                        isAvailable = true,
+                                        streamUrl = targetSeriesEpisode?.streamUrl ?: fallbackStreamUrl.orEmpty()
+                                    )
+                                    val ep = targetSeriesEpisode
+                                    if (ep != null) {
+                                        onRegisterEpisode(ep)
+                                        val isSameSaved = watchHistory?.seasonNumber == ep.seasonNumber &&
+                                            watchHistory.episodeNumber == ep.episodeNumber &&
+                                            !watchHistory.isCompleted
+                                        val resumeEpMs = if (isSameSaved) (watchHistory?.positionMs ?: 0L) else 0L
+                                        val epLabel = "${mediaItem.title} • T${ep.seasonNumber}E${ep.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(baseSource.copy(streamUrl = ep.streamUrl), resumeEpMs, epLabel)
+                                    } else if (fallbackStreamUrl != null && watchHistory != null) {
+                                        val epLabel = "${mediaItem.title} • T${watchHistory.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(baseSource.copy(streamUrl = fallbackStreamUrl), watchHistory.positionMs, epLabel)
+                                    }
+                                },
+                                interactionSource = playBtnInteraction,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                border = if (isPlayBtnFocused) BorderStroke(2.5.dp, Color.White) else null,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f).height(50.dp).scale(playBtnScale)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = seriesActionLabel,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onToggleMyList,
+                            interactionSource = listBtnInteraction,
+                            border = BorderStroke(
+                                width = if (isListBtnFocused) 2.5.dp else 1.dp,
+                                color = if (isListBtnFocused) Color.White else BorderSubtle
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isListBtnFocused) AccentRed.copy(alpha = 0.25f) else BgGraphite
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(50.dp).scale(listBtnScale)
+                        ) {
+                            Icon(
+                                imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                                contentDescription = null,
+                                tint = if (isInMyList || isListBtnFocused) AccentRed else Color.White
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isInMyList) "Na Lista" else "Minha Lista",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (hasSavedResume && watchHistory != null && watchHistory.durationMs > 0L && watchHistory.positionMs > 0L) {
+                        Spacer(Modifier.height(8.dp))
+                        val minsLeft = ((watchHistory.durationMs - watchHistory.positionMs) / 60000L).coerceAtLeast(1L)
+                        Text(
+                            text = "Parou em T${watchHistory.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')} (${DateUtils.formatElapsedTime(watchHistory.positionMs / 1000L)}) • ~${minsLeft} min restantes",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                if (compatibleSources.isNotEmpty()) {
+                    Text(
+                        text = "Fonte / Servidor (${compatibleSources.size})",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(compatibleSources, key = { it.compositeId }) { src ->
+                            val isSelected = selectedSource?.compositeId == src.compositeId
+                            val srcInteraction = remember { MutableInteractionSource() }
+                            val isSrcFocused by srcInteraction.collectIsFocusedAsState()
+                            val srcScale by animateFloatAsState(if (isSrcFocused) 1.06f else 1f, tween(140), label = "detSrcScale")
+                            Surface(
+                                modifier = Modifier
+                                    .scale(srcScale)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(interactionSource = srcInteraction, indication = null) { selectedSource = src },
+                                color = when {
+                                    isSrcFocused -> AccentRed
+                                    isSelected -> AccentRed.copy(alpha = 0.22f)
+                                    else -> BgGraphite
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    width = if (isSrcFocused) 2.5.dp else if (isSelected) 1.5.dp else 1.dp,
+                                    color = when {
+                                        isSrcFocused -> Color.White
+                                        isSelected -> AccentRed
+                                        else -> BorderSubtle
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(
+                                                if (src.connectionStatus == ConnectionStatus.ONLINE && src.isAvailable)
+                                                    StatusOnline else StatusOffline,
+                                                CircleShape
+                                            )
+                                    )
+                                    Text(
+                                        text = src.serverName,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (synopsis != null) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Sinopse",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = synopsis,
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+
+                if (mediaItem.type == MediaType.SERIES) {
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        text = "Temporadas e Episódios",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    if (seriesState?.isLoading == true && seriesState.data == null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        ) {
+                            CircularProgressIndicator(color = AccentRed, modifier = Modifier.size(22.dp))
+                            Text("Carregando temporadas e episódios...", color = TextSecondary, fontSize = 13.sp)
+                        }
+                    } else if (seriesState?.data == null || seriesState.data.seasons.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BgGraphite)
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = seriesState?.errorMessage ?: "Nenhum episódio retornado pelo servidor para esta série.",
+                                color = TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            run {
+                                val retryInteraction = remember { MutableInteractionSource() }
+                                val isRetryFocused by retryInteraction.collectIsFocusedAsState()
+                                OutlinedButton(
+                                    onClick = { onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, true) },
+                                    interactionSource = retryInteraction,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isRetryFocused) AccentRed else Color.Transparent
+                                    ),
+                                    border = BorderStroke(
+                                        width = if (isRetryFocused) 2.5.dp else 1.dp,
+                                        color = if (isRetryFocused) Color.White else BorderSubtle
+                                    )
+                                ) {
+                                    Text("Tentar novamente", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        val seasons = seriesState.data.seasons
+                        var selectedSeasonNumber by remember(seriesKey, seasons) {
+                            mutableStateOf(seasons.firstOrNull()?.seasonNumber)
+                        }
+                        LaunchedEffect(seasons) {
+                            if (selectedSeasonNumber == null || seasons.none { it.seasonNumber == selectedSeasonNumber }) {
+                                selectedSeasonNumber = seasons.firstOrNull()?.seasonNumber
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(seasons, key = { it.seasonNumber }) { season ->
+                                val isSel = season.seasonNumber == selectedSeasonNumber
+                                PremiumFilterPill(
+                                    text = "${season.name} (${season.episodes.size})",
+                                    selected = isSel,
+                                    onClick = { selectedSeasonNumber = season.seasonNumber }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        val activeSeason = seasons.find { it.seasonNumber == selectedSeasonNumber } ?: seasons.first()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            activeSeason.episodes.forEach { episode ->
+                                EpisodeRowCard(
+                                    episode = episode,
+                                    fallbackCover = bannerUrl,
+                                    onClick = {
+                                        val baseSource = selectedSource ?: ContentSourceUiModel(
+                                            compositeId = mediaItem.compositeId,
+                                            serverId = mediaItem.serverId,
+                                            serverName = "Servidor #${mediaItem.serverId}",
+                                            connectionStatus = ConnectionStatus.ONLINE,
+                                            isAvailable = true,
+                                            streamUrl = episode.streamUrl
+                                        )
+                                        onRegisterEpisode(episode)
+                                        val episodeSource = baseSource.copy(streamUrl = episode.streamUrl)
+                                        val isSameSavedEp = watchHistory?.seasonNumber == episode.seasonNumber &&
+                                            watchHistory.episodeNumber == episode.episodeNumber &&
+                                            !watchHistory.isCompleted
+                                        val resumeEpMs = if (isSameSavedEp) (watchHistory?.positionMs ?: 0L) else 0L
+                                        val epLabel = "${mediaItem.title} • T${episode.seasonNumber}E${episode.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(episodeSource, resumeEpMs, epLabel)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRowCard(
+    episode: SeriesEpisodeItem,
+    fallbackCover: String?,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val thumb = episode.thumbnailUrl?.takeIf { it.isNotBlank() } ?: fallbackCover
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(BgGraphite)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) AccentRed else BorderSubtle,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(106.dp)
+                .height(62.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(BgGraphiteLight),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!thumb.isNullOrBlank()) {
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(thumb)
+                        .size(perf.posterThumbWidthPx, perf.logoSizePx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
+                    contentDescription = episode.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "E${episode.episodeNumber.toString().padStart(2, '0')} • ${episode.title}",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!episode.duration.isNullOrBlank()) {
+                Text(
+                    text = episode.duration,
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            if (!episode.plot.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = episode.plot,
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
