@@ -24,7 +24,18 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Compilar APK Release Otimizado (R8)
+      - name: Restaurar Keystore de Release
+        env:
+          KEYSTORE_B64: ${{ secrets.WEBPLAY_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > app/webplay-release.jks
+
+      - name: Compilar APK Release Assinado (R8)
+        env:
+          WEBPLAY_KEYSTORE_PATH: webplay-release.jks
+          WEBPLAY_KEYSTORE_PASSWORD: ${{ secrets.WEBPLAY_KEYSTORE_PASSWORD }}
+          WEBPLAY_KEY_ALIAS: ${{ secrets.WEBPLAY_KEY_ALIAS }}
+          WEBPLAY_KEY_PASSWORD: ${{ secrets.WEBPLAY_KEY_PASSWORD }}
         run: gradle assembleRelease
 
       - name: Disponibilizar APK Release para download
