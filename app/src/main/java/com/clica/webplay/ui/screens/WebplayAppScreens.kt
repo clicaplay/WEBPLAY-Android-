@@ -614,7 +614,7 @@ private fun AdultPinUnlockDialog(
 }
 
 @Composable
-private fun ParentalControlSettingsDialog(
+internal fun ParentalControlSettingsDialog(
     parentalState: ParentalControlState,
     onDismiss: () -> Unit,
     onSetupPin: (String, String, String, String) -> Result<Unit>,
