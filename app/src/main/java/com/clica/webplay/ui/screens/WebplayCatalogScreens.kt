@@ -112,8 +112,34 @@ internal fun SmartSearchScreen(
     onClose: () -> Unit,
     onSelectItem: (MediaItemEntity) -> Unit
 ) {
+    val context = LocalContext.current
     val rawQuery by viewModel.rawSearchQuery.collectAsState()
     val searchState by viewModel.searchUiState.collectAsState()
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
+    }
+    var recentSearches by remember {
+        mutableStateOf(
+            uiPrefs.getString("recent_searches", "")
+                ?.split("|")
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+        )
+    }
+
+    fun saveSearchTerm(term: String) {
+        val clean = term.trim()
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+        recentSearches = updated
+        uiPrefs.edit().putString("recent_searches", updated.joinToString("|")).apply()
+    }
+
+    fun clearSearchHistory() {
+        recentSearches = emptyList()
+        uiPrefs.edit().remove("recent_searches").apply()
+    }
 
     Column(
         modifier = Modifier
@@ -201,12 +227,52 @@ internal fun SmartSearchScreen(
         Spacer(Modifier.height(10.dp))
 
         if (rawQuery.isBlank()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Digite o nome de um filme, série ou canal ao vivo.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
+            if (recentSearches.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Buscas recentes",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = { clearSearchHistory() }) {
+                            Text("Limpar", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(recentSearches, key = { "hist_$it" }) { term ->
+                            PremiumFilterPill(
+                                text = term,
+                                selected = false,
+                                onClick = { viewModel.updateSearchQuery(term) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        text = "Toque em uma busca recente ou digite o nome de um filme, série ou canal ao vivo.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Digite o nome de um filme, série ou canal ao vivo.",
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
             }
         } else if (searchState.results.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -227,7 +293,10 @@ internal fun SmartSearchScreen(
                 items(searchState.results, key = { it.compositeId }) { item ->
                     PosterMediaCard(
                         item = item,
-                        onClick = { onSelectItem(item) }
+                        onClick = {
+                            saveSearchTerm(rawQuery)
+                            onSelectItem(item)
+                        }
                     )
                 }
             }

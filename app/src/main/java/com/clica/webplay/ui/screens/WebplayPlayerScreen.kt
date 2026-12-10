@@ -117,6 +117,8 @@ internal fun WebplayPlayerScreen(
     compatibleSources: List<ContentSourceUiModel>,
     startPositionMs: Long,
     isFavorite: Boolean,
+    nextEpisodeLabel: String? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
     onSelectServer: (Long?) -> Unit,
     onSwitchChannel: (MediaItemEntity) -> Unit,
     onToggleFavorite: () -> Unit,
@@ -148,6 +150,7 @@ internal fun WebplayPlayerScreen(
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
     var showEpgOverlay by remember { mutableStateOf(false) }
+    var dismissedNextEpisodePrompt by remember(currentSource.streamUrl) { mutableStateOf(false) }
     var liveEpgInfo by remember(mediaItem.compositeId) { mutableStateOf<ChannelEpgNowNext?>(null) }
     var liveEpgNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
@@ -502,8 +505,15 @@ internal fun WebplayPlayerScreen(
     val playerRootFocusRequester = remember { FocusRequester() }
     var lastControlInteractionTick by remember { mutableStateOf(0) }
 
+    val showNextEpisodePrompt = !isLiveChannel &&
+        onPlayNextEpisode != null &&
+        !dismissedNextEpisodePrompt &&
+        durationMs > 60_000L &&
+        currentPositionMs > 0L &&
+        (durationMs - currentPositionMs) <= 30_000L
+
     // Lista ordenada de controles navegáveis por ESQUERDA / DIREITA / CIMA / BAIXO / OK no Player
-    val controlIds = remember(isLiveChannel, availableQualitySources.size, audioTracks.size) {
+    val controlIds = remember(isLiveChannel, availableQualitySources.size, audioTracks.size, showNextEpisodePrompt) {
         buildList {
             add("BACK")
             if (isLiveChannel) add("GUIDE")
@@ -513,6 +523,7 @@ internal fun WebplayPlayerScreen(
             if (!isLiveChannel) add("REWIND")
             add("PLAY_PAUSE")
             if (!isLiveChannel) add("FORWARD")
+            if (showNextEpisodePrompt) add("NEXT_EPISODE")
         }
     }
 
@@ -606,6 +617,10 @@ internal fun WebplayPlayerScreen(
                 exoPlayer.seekTo(next)
                 currentPositionMs = next
                 lastPositionMs = next
+            }
+            "NEXT_EPISODE" -> {
+                onSaveProgress(currentSource.serverId, durationMs, durationMs)
+                onPlayNextEpisode?.invoke()
             }
         }
     }
@@ -1124,6 +1139,78 @@ internal fun WebplayPlayerScreen(
                                 fontSize = 12.sp
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Cartão flutuante de "Próximo Episódio" nos últimos 30s de séries
+        AnimatedVisibility(
+            visible = showNextEpisodePrompt && !showQualitySheet && !showAudioSheet && !showEpgOverlay,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 78.dp)
+        ) {
+            val isNextFocused = focusedControlId == "NEXT_EPISODE"
+            Surface(
+                color = BgGraphite.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    width = if (isNextFocused) 2.5.dp else 1.dp,
+                    color = if (isNextFocused) Color.White else AccentRed
+                ),
+                shadowElevation = 10.dp,
+                modifier = Modifier.widthIn(min = 240.dp, max = 340.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "PRÓXIMO EPISÓDIO",
+                            color = AccentRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp
+                        )
+                        IconButton(
+                            onClick = { dismissedNextEpisodePrompt = true },
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dispensar",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = nextEpisodeLabel ?: "Avançar para o próximo episódio",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            focusedControlId = "NEXT_EPISODE"
+                            executeControlAction("NEXT_EPISODE")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Assistir agora", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }

@@ -190,7 +190,25 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val (item, initialSource, startMs) = activePlayback!!
             val compatibleSources by viewModel.observeChannelQualities(item).collectAsState(initial = emptyList())
             val favoriteKeys by viewModel.favoriteKeys.collectAsState()
+            val seriesCache by viewModel.seriesInfoCache.collectAsState()
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
+
+            val nextSeriesEpisode = remember(item.compositeId, initialSource.serverId, initialSource.streamUrl, seriesCache) {
+                if (item.type != MediaType.SERIES) null
+                else {
+                    val key = "${initialSource.serverId}_${item.remoteStreamId}"
+                    val allEps = seriesCache[key]?.data?.seasons.orEmpty()
+                        .sortedBy { it.seasonNumber }
+                        .flatMap { season -> season.episodes.sortedBy { it.episodeNumber } }
+                    val curIdx = allEps.indexOfFirst { it.streamUrl == initialSource.streamUrl }
+                    if (curIdx >= 0) allEps.getOrNull(curIdx + 1) else null
+                }
+            }
+            val nextEpLabel = nextSeriesEpisode?.let { ep ->
+                val code = "T${ep.seasonNumber}E${ep.episodeNumber.toString().padStart(2, '0')}"
+                if (ep.title.isNotBlank()) "$code • ${ep.title}" else code
+            }
+
             WebplayPlayerScreen(
                 viewModel = viewModel,
                 servers = state.servers,
@@ -201,6 +219,22 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 compatibleSources = compatibleSources,
                 startPositionMs = startMs,
                 isFavorite = isFav,
+                nextEpisodeLabel = nextEpLabel,
+                onPlayNextEpisode = nextSeriesEpisode?.let { nextEp ->
+                    {
+                        viewModel.registerEpisodeContext(
+                            item = item,
+                            seasonNumber = nextEp.seasonNumber,
+                            episodeNumber = nextEp.episodeNumber,
+                            episodeId = nextEp.episodeId,
+                            episodeTitle = nextEp.title,
+                            streamUrl = nextEp.streamUrl
+                        )
+                        val epCode = "T${nextEp.seasonNumber}E${nextEp.episodeNumber.toString().padStart(2, '0')}"
+                        activePlaybackTitle = "${item.title} • $epCode"
+                        activePlayback = Triple(item, initialSource.copy(streamUrl = nextEp.streamUrl), 0L)
+                    }
+                },
                 onSelectServer = viewModel::selectServerFilter,
                 onSwitchChannel = { nextCh -> handleItemClick(nextCh) },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
