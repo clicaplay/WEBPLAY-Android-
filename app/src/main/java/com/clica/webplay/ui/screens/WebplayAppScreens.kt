@@ -1138,10 +1138,25 @@ private fun StreamingHomeScreen(
     onOpenServers: () -> Unit,
     onQuickPlay: (MediaItemEntity) -> Unit
 ) {
-    val featuredItem = remember(recentItems, popularMovies) {
-        recentItems.firstOrNull { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL }
-            ?: popularMovies.firstOrNull()
-            ?: recentItems.firstOrNull()
+    val heroSeed = remember(section) { (System.currentTimeMillis() / 1000L).toInt() }
+    val featuredItem = remember(section, recentItems, popularMovies, featuredSeries, heroSeed) {
+        val candidates = when (section) {
+            NavSection.SERIES -> {
+                featuredSeries.filter { !it.posterUrl.isNullOrBlank() }
+                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.SERIES } }
+            }
+            else -> {
+                popularMovies.filter { !it.posterUrl.isNullOrBlank() }
+                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE } }
+                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL } }
+            }
+        }
+        if (candidates.isNotEmpty()) {
+            val pool = candidates.take(10)
+            pool[kotlin.math.abs(heroSeed) % pool.size]
+        } else {
+            popularMovies.firstOrNull() ?: recentItems.firstOrNull()
+        }
     }
 
     LazyColumn(
