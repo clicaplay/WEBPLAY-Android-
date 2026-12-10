@@ -2253,14 +2253,29 @@ private fun MediaDetailsScreen(
                         )
                 )
 
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .padding(12.dp)
-                        .align(Alignment.TopStart)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                run {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    val isBackFocused by backInteraction.collectIsFocusedAsState()
+                    val backScale by animateFloatAsState(if (isBackFocused) 1.12f else 1f, tween(140), label = "detBackScale")
+                    IconButton(
+                        onClick = onBack,
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .align(Alignment.TopStart)
+                            .scale(backScale)
+                            .background(
+                                if (isBackFocused) AccentRed else Color.Black.copy(alpha = 0.65f),
+                                CircleShape
+                            )
+                            .border(
+                                width = if (isBackFocused) 2.5.dp else 1.dp,
+                                color = if (isBackFocused) Color.White else BorderSubtle,
+                                shape = CircleShape
+                            )
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                    }
                 }
             }
         }
@@ -2296,15 +2311,25 @@ private fun MediaDetailsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
+                val playBtnInteraction = remember { MutableInteractionSource() }
+                val isPlayBtnFocused by playBtnInteraction.collectIsFocusedAsState()
+                val playBtnScale by animateFloatAsState(if (isPlayBtnFocused) 1.04f else 1f, tween(140), label = "detPlayScale")
+
+                val listBtnInteraction = remember { MutableInteractionSource() }
+                val isListBtnFocused by listBtnInteraction.collectIsFocusedAsState()
+                val listBtnScale by animateFloatAsState(if (isListBtnFocused) 1.04f else 1f, tween(140), label = "detListScale")
+
                 if (mediaItem.type != MediaType.SERIES) {
                     val resumeMs = watchHistory?.positionMs ?: 0L
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs, mediaItem.title) } },
                             enabled = selectedSource?.isAvailable == true,
+                            interactionSource = playBtnInteraction,
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            border = if (isPlayBtnFocused) BorderStroke(2.5.dp, Color.White) else null,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f).height(50.dp)
+                            modifier = Modifier.weight(1f).height(50.dp).scale(playBtnScale)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
@@ -2317,15 +2342,21 @@ private fun MediaDetailsScreen(
 
                         OutlinedButton(
                             onClick = onToggleMyList,
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite),
+                            interactionSource = listBtnInteraction,
+                            border = BorderStroke(
+                                width = if (isListBtnFocused) 2.5.dp else 1.dp,
+                                color = if (isListBtnFocused) Color.White else BorderSubtle
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isListBtnFocused) AccentRed.copy(alpha = 0.25f) else BgGraphite
+                            ),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(50.dp)
+                            modifier = Modifier.height(50.dp).scale(listBtnScale)
                         ) {
                             Icon(
                                 imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
                                 contentDescription = null,
-                                tint = if (isInMyList) AccentRed else Color.White
+                                tint = if (isInMyList || isListBtnFocused) AccentRed else Color.White
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -2346,23 +2377,123 @@ private fun MediaDetailsScreen(
                         )
                     }
                 } else {
-                    OutlinedButton(
-                        onClick = onToggleMyList,
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(44.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
-                            contentDescription = null,
-                            tint = if (isInMyList) AccentRed else Color.White
-                        )
-                        Spacer(Modifier.width(6.dp))
+                    val allEpisodes = remember(seriesState?.data) {
+                        seriesState?.data?.seasons.orEmpty().flatMap { it.episodes }
+                    }
+                    val targetSeriesEpisode = remember(watchHistory, allEpisodes) {
+                        when {
+                            watchHistory != null && !watchHistory.isCompleted &&
+                                watchHistory.seasonNumber != null && watchHistory.episodeNumber != null -> {
+                                allEpisodes.firstOrNull {
+                                    it.seasonNumber == watchHistory.seasonNumber &&
+                                        it.episodeNumber == watchHistory.episodeNumber
+                                }
+                            }
+                            watchHistory != null && watchHistory.isCompleted &&
+                                watchHistory.nextSeasonNumber != null && watchHistory.nextEpisodeNumber != null -> {
+                                allEpisodes.firstOrNull {
+                                    it.seasonNumber == watchHistory.nextSeasonNumber &&
+                                        it.episodeNumber == watchHistory.nextEpisodeNumber
+                                }
+                            }
+                            else -> allEpisodes.firstOrNull()
+                        }
+                    }
+                    val hasSavedResume = watchHistory != null &&
+                        !watchHistory.isCompleted &&
+                        watchHistory.seasonNumber != null &&
+                        watchHistory.episodeNumber != null
+                    val seriesActionLabel = when {
+                        hasSavedResume -> "CONTINUAR T${watchHistory!!.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')}"
+                        watchHistory?.isCompleted == true &&
+                            watchHistory.nextSeasonNumber != null &&
+                            watchHistory.nextEpisodeNumber != null ->
+                            "PRÓXIMO T${watchHistory.nextSeasonNumber}E${watchHistory.nextEpisodeNumber.toString().padStart(2, '0')}"
+                        targetSeriesEpisode != null ->
+                            "ASSISTIR T${targetSeriesEpisode.seasonNumber}E${targetSeriesEpisode.episodeNumber.toString().padStart(2, '0')}"
+                        else -> null
+                    }
+                    val fallbackStreamUrl = watchHistory?.nextEpisodeStreamUrl?.takeIf { it.isNotBlank() }
+                    val canQuickResumeSeries = targetSeriesEpisode != null || (hasSavedResume && fallbackStreamUrl != null)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (seriesActionLabel != null && canQuickResumeSeries) {
+                            Button(
+                                onClick = {
+                                    val baseSource = selectedSource ?: ContentSourceUiModel(
+                                        compositeId = mediaItem.compositeId,
+                                        serverId = mediaItem.serverId,
+                                        serverName = "Servidor #${mediaItem.serverId}",
+                                        connectionStatus = ConnectionStatus.ONLINE,
+                                        isAvailable = true,
+                                        streamUrl = targetSeriesEpisode?.streamUrl ?: fallbackStreamUrl.orEmpty()
+                                    )
+                                    val ep = targetSeriesEpisode
+                                    if (ep != null) {
+                                        onRegisterEpisode(ep)
+                                        val isSameSaved = watchHistory?.seasonNumber == ep.seasonNumber &&
+                                            watchHistory.episodeNumber == ep.episodeNumber &&
+                                            !watchHistory.isCompleted
+                                        val resumeEpMs = if (isSameSaved) (watchHistory?.positionMs ?: 0L) else 0L
+                                        val epLabel = "${mediaItem.title} • T${ep.seasonNumber}E${ep.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(baseSource.copy(streamUrl = ep.streamUrl), resumeEpMs, epLabel)
+                                    } else if (fallbackStreamUrl != null && watchHistory != null) {
+                                        val epLabel = "${mediaItem.title} • T${watchHistory.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')}"
+                                        onPlayFromSource(baseSource.copy(streamUrl = fallbackStreamUrl), watchHistory.positionMs, epLabel)
+                                    }
+                                },
+                                interactionSource = playBtnInteraction,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                border = if (isPlayBtnFocused) BorderStroke(2.5.dp, Color.White) else null,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f).height(50.dp).scale(playBtnScale)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = seriesActionLabel,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onToggleMyList,
+                            interactionSource = listBtnInteraction,
+                            border = BorderStroke(
+                                width = if (isListBtnFocused) 2.5.dp else 1.dp,
+                                color = if (isListBtnFocused) Color.White else BorderSubtle
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isListBtnFocused) AccentRed.copy(alpha = 0.25f) else BgGraphite
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(50.dp).scale(listBtnScale)
+                        ) {
+                            Icon(
+                                imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
+                                contentDescription = null,
+                                tint = if (isInMyList || isListBtnFocused) AccentRed else Color.White
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isInMyList) "Na Lista" else "Minha Lista",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (hasSavedResume && watchHistory != null && watchHistory.durationMs > 0L && watchHistory.positionMs > 0L) {
+                        Spacer(Modifier.height(8.dp))
+                        val minsLeft = ((watchHistory.durationMs - watchHistory.positionMs) / 60000L).coerceAtLeast(1L)
                         Text(
-                            text = if (isInMyList) "Salvo na Minha Lista" else "Adicionar à Minha Lista",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
+                            text = "Parou em T${watchHistory.seasonNumber}E${watchHistory.episodeNumber.toString().padStart(2, '0')} (${DateUtils.formatElapsedTime(watchHistory.positionMs / 1000L)}) • ~${minsLeft} min restantes",
+                            color = TextSecondary,
+                            fontSize = 12.sp
                         )
                     }
                 }
@@ -2380,15 +2511,27 @@ private fun MediaDetailsScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(compatibleSources, key = { it.compositeId }) { src ->
                             val isSelected = selectedSource?.compositeId == src.compositeId
+                            val srcInteraction = remember { MutableInteractionSource() }
+                            val isSrcFocused by srcInteraction.collectIsFocusedAsState()
+                            val srcScale by animateFloatAsState(if (isSrcFocused) 1.06f else 1f, tween(140), label = "detSrcScale")
                             Surface(
                                 modifier = Modifier
+                                    .scale(srcScale)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { selectedSource = src },
-                                color = if (isSelected) AccentRed.copy(alpha = 0.22f) else BgGraphite,
+                                    .clickable(interactionSource = srcInteraction, indication = null) { selectedSource = src },
+                                color = when {
+                                    isSrcFocused -> AccentRed
+                                    isSelected -> AccentRed.copy(alpha = 0.22f)
+                                    else -> BgGraphite
+                                },
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) AccentRed else BorderSubtle
+                                    width = if (isSrcFocused) 2.5.dp else if (isSelected) 1.5.dp else 1.dp,
+                                    color = when {
+                                        isSrcFocused -> Color.White
+                                        isSelected -> AccentRed
+                                        else -> BorderSubtle
+                                    }
                                 )
                             ) {
                                 Row(
@@ -2467,11 +2610,22 @@ private fun MediaDetailsScreen(
                                 fontSize = 13.sp
                             )
                             Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, true) },
-                                border = BorderStroke(1.dp, BorderSubtle)
-                            ) {
-                                Text("Tentar novamente", color = Color.White, fontSize = 12.sp)
+                            run {
+                                val retryInteraction = remember { MutableInteractionSource() }
+                                val isRetryFocused by retryInteraction.collectIsFocusedAsState()
+                                OutlinedButton(
+                                    onClick = { onLoadSeriesInfo(activeServerId, mediaItem.remoteStreamId, true) },
+                                    interactionSource = retryInteraction,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isRetryFocused) AccentRed else Color.Transparent
+                                    ),
+                                    border = BorderStroke(
+                                        width = if (isRetryFocused) 2.5.dp else 1.dp,
+                                        color = if (isRetryFocused) Color.White else BorderSubtle
+                                    )
+                                ) {
+                                    Text("Tentar novamente", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     } else {
@@ -4346,7 +4500,7 @@ private fun WebplayPlayerScreen(
         if (isLiveChannel && isBuffering && currentSource.streamUrl.isNotBlank()) {
             delay(12_000L)
             if (isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
-                WebplayPerfMonitor.logPlaybackError(displayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
+                WebplayPerfMonitor.logPlaybackError(latestDisplayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
                 tryFallbackToNextQuality("12s sem resposta", PlaybackErrorCategory.TIMEOUT)
             }
         }
