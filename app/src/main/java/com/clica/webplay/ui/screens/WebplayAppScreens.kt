@@ -128,9 +128,6 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
     val parentalState by viewModel.parentalState.collectAsState()
-    val favoriteKeys by viewModel.favoriteKeys.collectAsState()
-    val globalSyncBanner by viewModel.globalSyncBanner.collectAsState()
-    val syncSettingsState by viewModel.syncSettingsState.collectAsState()
     val configuration = LocalConfiguration.current
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
 
@@ -179,13 +176,6 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         viewModel.migrateLegacyFavoritesIfNeeded(context)
     }
 
-    LaunchedEffect(globalSyncBanner.isSuccess, globalSyncBanner.updatedAt) {
-        if (globalSyncBanner.isVisible && globalSyncBanner.isSuccess && !globalSyncBanner.isSyncing) {
-            delay(4500L)
-            viewModel.dismissSyncBanner()
-        }
-    }
-
     fun recordRecentHistory(compositeId: String) {
         val updated = (listOf(compositeId) + recentHistoryIds.filter { it != compositeId }).take(20)
         recentHistoryIds = updated
@@ -214,6 +204,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         activePlayback != null -> {
             val (item, initialSource, startMs) = activePlayback!!
             val compatibleSources by viewModel.observeChannelQualities(item).collectAsState(initial = emptyList())
+            val favoriteKeys by viewModel.favoriteKeys.collectAsState()
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             WebplayPlayerScreen(
                 viewModel = viewModel,
@@ -241,6 +232,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val history by viewModel.observeHistory(item).collectAsState(initial = null)
             val seriesCache by viewModel.seriesInfoCache.collectAsState()
             val vodCache by viewModel.vodInfoCache.collectAsState()
+            val favoriteKeys by viewModel.favoriteKeys.collectAsState()
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             MediaDetailsScreen(
                 mediaItem = item,
@@ -308,6 +300,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             NavSection.SERVERS -> {
                                 val syncMap by viewModel.syncProgressMap.collectAsState()
                                 val sessionState by viewModel.sessionState.collectAsState()
+                                val syncSettingsState by viewModel.syncSettingsState.collectAsState()
                                 val epgSources by viewModel.epgSources.collectAsState()
                                 val epgSyncState by viewModel.epgSyncState.collectAsState()
                                 val epgTestResult by viewModel.epgTestResult.collectAsState()
@@ -363,6 +356,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 )
                             }
                             NavSection.CHANNELS -> {
+                                val favoriteKeys by viewModel.favoriteKeys.collectAsState()
                                 LiveChannelsScreen(
                                     viewModel = viewModel,
                                     servers = state.servers,
@@ -398,6 +392,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                 } else {
                                     val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
                                     val previews by viewModel.categoryPreviews.collectAsState()
+                                    val favoriteKeys by viewModel.favoriteKeys.collectAsState()
                                     StreamingHomeScreen(
                                         section = currentSection,
                                         servers = state.servers,
@@ -434,11 +429,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         }
                     }
 
-                    // Indicador visual elegante e discreto de atualização no menu principal (não bloqueia navegação)
+                    // Indicador visual isolado em subcomponente próprio (evita recompor a árvore inteira durante sync)
                     if (currentSection != NavSection.SERVERS) {
-                        SmartCatalogSyncBanner(
-                            banner = globalSyncBanner,
-                            onDismiss = viewModel::dismissSyncBanner,
+                        GlobalSyncBannerHost(
+                            viewModel = viewModel,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 60.dp, start = 16.dp, end = 16.dp)
@@ -4110,6 +4104,8 @@ private fun WebplayPlayerScreen(
     }
     val latestQualitySources by rememberUpdatedState(availableQualitySources)
     val latestIsLiveChannel by rememberUpdatedState(isLiveChannel)
+    val latestDisplayTitle by rememberUpdatedState(displayTitle)
+    val latestInitialSource by rememberUpdatedState(initialSource)
 
     DisposableEffect(activity) {
         val prevOrientation = activity?.requestedOrientation
@@ -4204,7 +4200,7 @@ private fun WebplayPlayerScreen(
         failedCompositeIds = emptySet()
         sameUrlRetryCount = 0
         statusNotice = if (isAuto) "Tentando reconectar automaticamente..." else "Reconectando transmissão..."
-        currentSource = initialSource
+        currentSource = latestInitialSource
         reloadTrigger++
     }
 
@@ -4322,9 +4318,9 @@ private fun WebplayPlayerScreen(
             isBuffering = true
             isPlaybackExhausted = false
             hasAppliedInitialSeek = false
-            WebplayPerfMonitor.markChannelTuneStart(displayTitle)
+            WebplayPerfMonitor.markChannelTuneStart(latestDisplayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
-            exoPlayer.setMediaItem(mediaSourceItem)
+            exoPlayer.setMediaItem(mediaSourceItem, /* resetPosition = */ true)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         }
@@ -4354,7 +4350,7 @@ private fun WebplayPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    WebplayPerfMonitor.markChannelReady(displayTitle)
+                    WebplayPerfMonitor.markChannelReady(latestDisplayTitle)
                     isPlaybackExhausted = false
                     autoRecoveryAttempted = false
                     sameUrlRetryCount = 0
@@ -4404,7 +4400,7 @@ private fun WebplayPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                 val (category, detail) = classifyPlaybackError(error)
-                WebplayPerfMonitor.logPlaybackError(displayTitle, detail, category)
+                WebplayPerfMonitor.logPlaybackError(latestDisplayTitle, detail, category)
                 tryFallbackToNextQuality(detail, category)
             }
         }
@@ -5279,6 +5275,27 @@ private fun WebplayPlayerScreen(
             }
         }
     }
+}
+
+@Composable
+private fun GlobalSyncBannerHost(
+    viewModel: WebplayMainViewModel,
+    modifier: Modifier = Modifier
+) {
+    val banner by viewModel.globalSyncBanner.collectAsState()
+
+    LaunchedEffect(banner.isSuccess, banner.updatedAt) {
+        if (banner.isVisible && banner.isSuccess && !banner.isSyncing) {
+            delay(4500L)
+            viewModel.dismissSyncBanner()
+        }
+    }
+
+    SmartCatalogSyncBanner(
+        banner = banner,
+        onDismiss = viewModel::dismissSyncBanner,
+        modifier = modifier
+    )
 }
 
 @Composable
