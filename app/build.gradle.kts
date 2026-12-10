@@ -17,12 +17,28 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("WEBPLAY_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("WEBPLAY_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("WEBPLAY_KEY_ALIAS")
+                keyPassword = System.getenv("WEBPLAY_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Assina com a chave debug padrão para permitir instalação direta na TV Box/celular via GitHub Actions
-            signingConfig = signingConfigs.getByName("debug")
+            val hasReleaseKey = !System.getenv("WEBPLAY_KEYSTORE_PATH").isNullOrBlank()
+            signingConfig = if (hasReleaseKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
