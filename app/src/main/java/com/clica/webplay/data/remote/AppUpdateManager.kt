@@ -5,17 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 
 data class AppReleaseInfo(
     val versionCode: Int,
@@ -165,149 +159,16 @@ object AppUpdateManager {
             }
         }
 
-    suspend fun downloadAndVerifyApk(
-        context: Context,
-        release: AppReleaseInfo,
-        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        if (!release.apkUrl.startsWith("https://", ignoreCase = true)) {
-            return@withContext Result.failure(IllegalArgumentException("URL do APK deve usar HTTPS."))
+    fun openDownloadInBrowser(context: Context, apkUrl: String): Result<Unit> {
+        if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("O link de atualização deve usar HTTPS."))
         }
-
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val finalApk = File(updatesDir, "webplay_${release.versionCode}.apk")
-        val tempFile = File(updatesDir, "webplay_${release.versionCode}.tmp")
-
-        // Se já existe APK baixado e íntegro, pula o download
-        if (finalApk.exists() && release.sha256.length == 64) {
-            if (computeFileSha256(finalApk).equals(release.sha256, ignoreCase = true)) {
-                val sz = finalApk.length()
-                onProgress(sz, sz)
-                return@withContext Result.success(finalApk)
-            } else {
-                finalApk.delete()
-            }
-        }
-
-        // Remove arquivos antigos para economizar espaço em TV Box
-        updatesDir.listFiles()?.forEach { f ->
-            if (f.name != finalApk.name) f.delete()
-        }
-
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL(release.apkUrl)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "WEBPLAY-Updater")
-            }
-
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                return@withContext Result.failure(IllegalStateException("Erro HTTP $code ao baixar atualização."))
-            }
-
-            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.fileSizeBytes
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloaded = 0L
-
-            conn.inputStream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloaded += read
-                        onProgress(downloaded, totalBytes)
-                    }
-                    output.flush()
-                }
-            }
-
-            val computedSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (release.sha256.length == 64 && !computedSha.equals(release.sha256, ignoreCase = true)) {
-                tempFile.delete()
-                return@withContext Result.failure(
-                    SecurityException("Arquivo corrompido ou adulterado (falha na validação SHA-256).")
-                )
-            }
-
-            // Pré-validação do pacote APK antes de abrir o instalador
-            val archiveInfo = runCatching {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
-            }.getOrNull()
-            if (archiveInfo != null && archiveInfo.packageName != context.packageName) {
-                tempFile.delete()
-                return@withContext Result.failure(
-                    SecurityException("O APK baixado não pertence ao aplicativo WEBPLAY.")
-                )
-            }
-
-            if (finalApk.exists()) finalApk.delete()
-            if (!tempFile.renameTo(finalApk)) {
-                tempFile.copyTo(finalApk, overwrite = true)
-                tempFile.delete()
-            }
-
-            Result.success(finalApk)
-        } catch (e: Exception) {
-            tempFile.delete()
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    fun canRequestPackageInstalls(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
-        } else {
-            true
-        }
-    }
-
-    fun openUnknownSourcesSettings(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return runCatching {
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${context.packageName}")
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
-
-    fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> {
-        return runCatching {
-            val apkUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+            context.startActivity(browserIntent)
         }
-    }
-
-    private fun computeFileSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { fis ->
-            val buf = ByteArray(16 * 1024)
-            var n: Int
-            while (fis.read(buf).also { n = it } != -1) {
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
