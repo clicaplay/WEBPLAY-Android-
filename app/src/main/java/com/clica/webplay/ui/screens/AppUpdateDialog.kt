@@ -10,15 +10,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.InstallMobile
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -31,8 +28,6 @@ import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.remote.AppReleaseInfo
 import com.clica.webplay.data.remote.AppUpdateManager
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import java.io.File
 
 @Composable
 internal fun AppUpdateDialog(
@@ -40,58 +35,25 @@ internal fun AppUpdateDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val primaryFocusRequester = remember { FocusRequester() }
 
-    var isDownloading by remember { mutableStateOf(false) }
-    var downloadedBytes by remember { mutableStateOf(0L) }
-    var totalBytes by remember { mutableStateOf(release.fileSizeBytes) }
-    var downloadedApk by remember { mutableStateOf<File?>(null) }
-    var needsInstallPermission by remember { mutableStateOf(false) }
+    var browserOpened by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun dismissIfAllowed() {
-        if (!release.isMandatory && !isDownloading) {
+        if (!release.isMandatory) {
             AppUpdateManager.snoozeOptionalUpdate(context, release.versionCode)
             onDismiss()
         }
     }
 
-    fun tryInstall(file: File) {
-        if (!AppUpdateManager.canRequestPackageInstalls(context)) {
-            needsInstallPermission = true
-            errorMessage = "Autorize \"Fontes desconhecidas\" para o WEBPLAY e toque em Instalar novamente."
-            return
-        }
-        needsInstallPermission = false
-        val res = AppUpdateManager.launchApkInstaller(context, file)
-        if (res.isFailure) {
-            errorMessage = res.exceptionOrNull()?.message ?: "Não foi possível abrir o instalador."
-        }
-    }
-
-    fun startDownload() {
-        if (isDownloading) return
+    fun launchBrowserDownload() {
         errorMessage = null
-        needsInstallPermission = false
-        isDownloading = true
-        downloadedBytes = 0L
-        scope.launch {
-            val result = AppUpdateManager.downloadAndVerifyApk(
-                context = context,
-                release = release,
-                onProgress = { dl, tot ->
-                    downloadedBytes = dl
-                    if (tot > 0L) totalBytes = tot
-                }
-            )
-            isDownloading = false
-            result.onSuccess { file ->
-                downloadedApk = file
-                tryInstall(file)
-            }.onFailure { err ->
-                errorMessage = err.message ?: "Falha ao baixar atualização."
-            }
+        val res = AppUpdateManager.openDownloadInBrowser(context, release.apkUrl)
+        res.onSuccess {
+            browserOpened = true
+        }.onFailure {
+            errorMessage = "Nenhum navegador encontrado neste aparelho. Acesse no celular ou PC: ${release.apkUrl}"
         }
     }
 
@@ -104,7 +66,7 @@ internal fun AppUpdateDialog(
         runCatching { primaryFocusRequester.requestFocus() }
     }
 
-    DisposableEffect(release.isMandatory, isDownloading) {
+    DisposableEffect(release.isMandatory) {
         WebplayRemoteKeyDispatcher.setHandler { ev ->
             if (ev.keyCode == AndroidKeyEvent.KEYCODE_BACK || ev.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE) {
                 if (ev.action == AndroidKeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
@@ -120,15 +82,19 @@ internal fun AppUpdateDialog(
         }
     }
 
-    val progressFraction = if (totalBytes > 0L) {
-        (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val sizeLabel = remember(release.fileSizeBytes) {
+        if (release.fileSizeBytes > 0L) {
+            " • %.1f MB".format(release.fileSizeBytes / 1_048_576.0)
+        } else {
+            ""
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.86f))
-            .pointerInput(release.isMandatory, isDownloading) {
+            .pointerInput(release.isMandatory) {
                 detectTapGestures(onTap = { dismissIfAllowed() })
             }
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -169,7 +135,7 @@ internal fun AppUpdateDialog(
                             fontWeight = FontWeight.Black
                         )
                         Text(
-                            text = "WEBPLAY v${release.versionName} (Code ${release.versionCode})",
+                            text = "WEBPLAY v${release.versionName} (Code ${release.versionCode})$sizeLabel",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -201,43 +167,20 @@ internal fun AppUpdateDialog(
                     }
                 }
 
-                if (isDownloading) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (totalBytes > 0L) {
-                            LinearProgressIndicator(
-                                progress = { progressFraction },
-                                color = AccentRed,
-                                trackColor = BgGraphiteLight,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                            )
-                            val pct = (progressFraction * 100).toInt()
-                            val dlMb = downloadedBytes / 1_048_576.0
-                            val totMb = totalBytes / 1_048_576.0
-                            Text(
-                                text = "Baixando atualização... $pct% (%.1f / %.1f MB)".format(dlMb, totMb),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                color = AccentRed,
-                                trackColor = BgGraphiteLight,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                            )
-                            Text(
-                                text = "Baixando atualização...",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                if (browserOpened) {
+                    Surface(
+                        color = StatusOnline.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, StatusOnline.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Download iniciado no navegador! Assim que concluir, abra o arquivo baixado para atualizar por cima.",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
                 }
 
@@ -251,7 +194,7 @@ internal fun AppUpdateDialog(
                 }
 
                 Text(
-                    text = "Seus servidores, favoritos e configurações serão preservados.",
+                    text = "O download será aberto no navegador. Seus servidores, favoritos e configurações serão preservados.",
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
@@ -261,42 +204,19 @@ internal fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!release.isMandatory && !isDownloading) {
+                    if (!release.isMandatory) {
                         WebplayFocusOutlinedButton(
-                            text = "Mais tarde",
+                            text = if (browserOpened) "Fechar" else "Mais tarde",
                             onClick = { dismissIfAllowed() }
                         )
                     }
 
-                    if (needsInstallPermission) {
-                        WebplayFocusOutlinedButton(
-                            text = "Abrir Permissão",
-                            icon = Icons.Default.Security,
-                            onClick = {
-                                val opened = AppUpdateManager.openUnknownSourcesSettings(context)
-                                if (!opened) {
-                                    errorMessage = "Abra as Configurações da TV Box > Segurança > Fontes desconhecidas e habilite o WEBPLAY."
-                                }
-                            }
-                        )
-                    }
-
-                    if (downloadedApk != null && !isDownloading) {
-                        WebplayFocusButton(
-                            text = "Instalar agora",
-                            icon = Icons.Default.InstallMobile,
-                            onClick = { tryInstall(downloadedApk!!) },
-                            modifier = Modifier.focusRequester(primaryFocusRequester)
-                        )
-                    } else {
-                        WebplayFocusButton(
-                            text = if (isDownloading) "Baixando..." else "Atualizar agora",
-                            icon = Icons.Default.Download,
-                            enabled = !isDownloading,
-                            onClick = { startDownload() },
-                            modifier = Modifier.focusRequester(primaryFocusRequester)
-                        )
-                    }
+                    WebplayFocusButton(
+                        text = if (browserOpened) "Abrir navegador novamente" else "Atualizar agora",
+                        icon = Icons.Default.OpenInBrowser,
+                        onClick = { launchBrowserDownload() },
+                        modifier = Modifier.focusRequester(primaryFocusRequester)
+                    )
                 }
             }
         }
