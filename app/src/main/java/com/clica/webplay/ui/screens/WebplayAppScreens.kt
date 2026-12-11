@@ -96,7 +96,10 @@ import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.AppReleaseInfo
+import com.clica.webplay.data.remote.AppUpdateManager
 import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.remote.UpdateCheckResult
 import com.clica.webplay.data.remote.SyncMediaPhase
 import com.clica.webplay.data.repository.ChannelEpgNowNext
 import com.clica.webplay.data.repository.EpgRepository
@@ -128,6 +131,22 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
     var pendingAdultItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var manualUpdateStatus by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+
+    // Verificação silenciosa de atualização após abertura (sem travar startup nem interromper player)
+    LaunchedEffect(Unit) {
+        delay(2_500L)
+        if (activePlayback == null) {
+            when (val res = AppUpdateManager.checkForUpdate(context, force = false)) {
+                is UpdateCheckResult.Available -> {
+                    if (activePlayback == null) availableUpdate = res.release
+                }
+                else -> Unit
+            }
+        }
+    }
     val activity = remember(context) { context.findActivity() }
 
     BackHandler(enabled = true) {
@@ -363,6 +382,32 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onResetParentalPin = viewModel::resetParentalPinWithRecovery,
                                     onUnlockParentalTemp = viewModel::unlockParentalTemporarily,
                                     onLockParentalNow = viewModel::lockParentalNow,
+                                    isCheckingAppUpdate = isCheckingUpdate,
+                                    appUpdateStatusMessage = manualUpdateStatus,
+                                    onCheckAppUpdate = {
+                                        if (!isCheckingUpdate) {
+                                            isCheckingUpdate = true
+                                            manualUpdateStatus = "Verificando atualizações..."
+                                            scope.launch {
+                                                when (val res = AppUpdateManager.checkForUpdate(context, force = true)) {
+                                                    is UpdateCheckResult.Available -> {
+                                                        manualUpdateStatus = "Nova versão v${res.release.versionName} disponível!"
+                                                        availableUpdate = res.release
+                                                    }
+                                                    is UpdateCheckResult.UpToDate -> {
+                                                        manualUpdateStatus = "WEBPLAY já está na versão mais recente (v${res.currentVersionName})."
+                                                    }
+                                                    is UpdateCheckResult.Error -> {
+                                                        manualUpdateStatus = "Erro: ${res.message}"
+                                                    }
+                                                    UpdateCheckResult.Skipped -> {
+                                                        manualUpdateStatus = null
+                                                    }
+                                                }
+                                                isCheckingUpdate = false
+                                            }
+                                        }
+                                    },
                                     onBack = {
                                         currentSection = NavSection.HOME
                                         viewModel.selectMediaTypeFilter(null)
@@ -592,6 +637,13 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                     false
                 }
             }
+        )
+    }
+
+    if (availableUpdate != null && activePlayback == null) {
+        AppUpdateDialog(
+            release = availableUpdate!!,
+            onDismiss = { availableUpdate = null }
         )
     }
 

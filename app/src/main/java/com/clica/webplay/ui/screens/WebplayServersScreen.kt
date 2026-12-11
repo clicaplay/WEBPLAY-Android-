@@ -92,6 +92,7 @@ import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.AppUpdateManager
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SyncMediaPhase
 import com.clica.webplay.data.repository.ChannelEpgNowNext
@@ -141,6 +142,9 @@ internal fun ServersManagementScreen(
     onResetParentalPin: (String, String, String) -> Result<Unit>,
     onUnlockParentalTemp: (String) -> Boolean,
     onLockParentalNow: () -> Unit,
+    isCheckingAppUpdate: Boolean = false,
+    appUpdateStatusMessage: String? = null,
+    onCheckAppUpdate: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var showFormDialog by remember { mutableStateOf(false) }
@@ -628,6 +632,63 @@ internal fun ServersManagementScreen(
                         iconTint = AccentRed,
                         containerColorIdle = BgGraphiteLight,
                         onClick = { showParentalDialog = true }
+                    )
+                }
+            }
+        }
+
+        item(key = "app_update_card") {
+            val ctx = LocalContext.current
+            val installedVerName = remember(ctx) { AppUpdateManager.getInstalledVersionName(ctx) }
+            val installedVerCode = remember(ctx) { AppUpdateManager.getInstalledVersionCode(ctx) }
+
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                color = BgGraphite,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Atualização do Aplicativo",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Versão instalada: v$installedVerName (Code $installedVerCode)",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        if (!appUpdateStatusMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = appUpdateStatusMessage,
+                                color = if (appUpdateStatusMessage.startsWith("Erro")) StatusOffline else StatusOnline,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    WebplayFocusOutlinedButton(
+                        text = if (isCheckingAppUpdate) "Verificando..." else "Verificar",
+                        icon = Icons.Default.SystemUpdate,
+                        iconTint = AccentRed,
+                        containerColorIdle = BgGraphiteLight,
+                        enabled = !isCheckingAppUpdate,
+                        onClick = onCheckAppUpdate
                     )
                 }
             }
