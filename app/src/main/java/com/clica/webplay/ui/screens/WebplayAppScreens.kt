@@ -476,7 +476,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         featuredSeries = state.featuredSeries,
                                         continueWatchingItems = continueWatchingItems,
                                         isItemFavorited = { viewModel.contentGroupKey(it) in favoriteKeys },
-                                        hideAdult = parentalState.isLocked,
+                                        hideAdult = parentalState.isLocked || currentSection == NavSection.HOME,
                                         onSelectServer = viewModel::selectServerFilter,
                                         onRequestCategoryPreview = { cat ->
                                             viewModel.loadCategoryPreviewIfNeeded(cat, state.selectedServerId, state.selectedMediaType)

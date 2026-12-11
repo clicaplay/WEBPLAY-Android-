@@ -87,6 +87,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.clica.webplay.data.util.ContentClassifier
 import com.clica.webplay.data.util.DevicePerformanceProfile
 import com.clica.webplay.data.util.PlaybackErrorCategory
 import com.clica.webplay.data.util.WebplayPerfMonitor
@@ -141,24 +142,44 @@ internal fun StreamingHomeScreen(
     val heroPlayFocusRequester = remember { FocusRequester() }
     val emptyServersFocusRequester = remember { FocusRequester() }
     var lastHandledFocusNonce by remember { mutableStateOf(0) }
+    val effectiveHideAdult = hideAdult || section == NavSection.HOME
+    fun isAdultMedia(item: MediaItemEntity): Boolean =
+        item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
+
+    val safeRecentItems = remember(recentItems, effectiveHideAdult) {
+        if (effectiveHideAdult) recentItems.filterNot(::isAdultMedia) else recentItems
+    }
+    val safePopularMovies = remember(popularMovies, effectiveHideAdult) {
+        if (effectiveHideAdult) popularMovies.filterNot(::isAdultMedia) else popularMovies
+    }
+    val safeFeaturedSeries = remember(featuredSeries, effectiveHideAdult) {
+        if (effectiveHideAdult) featuredSeries.filterNot(::isAdultMedia) else featuredSeries
+    }
+    val safeContinueWatching = remember(continueWatchingItems, effectiveHideAdult) {
+        if (effectiveHideAdult) continueWatchingItems.filterNot { isAdultMedia(it.mediaItem) } else continueWatchingItems
+    }
+    val safeCategories = remember(categories, effectiveHideAdult) {
+        if (effectiveHideAdult) categories.filterNot { ContentClassifier.isAdultContent(it.category, it.category) } else categories
+    }
+
     val heroSeed = remember(section) { (System.currentTimeMillis() / 1000L).toInt() }
-    val featuredItem = remember(section, recentItems, popularMovies, featuredSeries, heroSeed) {
+    val featuredItem = remember(section, safeRecentItems, safePopularMovies, safeFeaturedSeries, heroSeed) {
         val candidates = when (section) {
             NavSection.SERIES -> {
-                featuredSeries.filter { !it.posterUrl.isNullOrBlank() }
-                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.SERIES } }
+                safeFeaturedSeries.filter { !it.posterUrl.isNullOrBlank() }
+                    .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.SERIES } }
             }
             else -> {
-                popularMovies.filter { !it.posterUrl.isNullOrBlank() }
-                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE } }
-                    .ifEmpty { recentItems.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL } }
+                safePopularMovies.filter { !it.posterUrl.isNullOrBlank() }
+                    .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE } }
+                    .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL } }
             }
         }
         if (candidates.isNotEmpty()) {
             val pool = candidates.take(10)
             pool[kotlin.math.abs(heroSeed) % pool.size]
         } else {
-            popularMovies.firstOrNull() ?: recentItems.firstOrNull()
+            safePopularMovies.firstOrNull() ?: safeRecentItems.firstOrNull()
         }
     }
 
@@ -312,7 +333,7 @@ internal fun StreamingHomeScreen(
             }
         }
 
-        if (section == NavSection.HOME && continueWatchingItems.isNotEmpty()) {
+        if (section == NavSection.HOME && safeContinueWatching.isNotEmpty()) {
             item(key = "continue_watching") {
                 Column(modifier = Modifier.padding(top = 14.dp)) {
                     Text(
@@ -328,7 +349,7 @@ internal fun StreamingHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(
-                            items = continueWatchingItems,
+                            items = safeContinueWatching,
                             key = { "cw_${it.history.contentGroupKey}" }
                         ) { cwItem ->
                             ContinueWatchingCard(
@@ -370,39 +391,39 @@ internal fun StreamingHomeScreen(
             }
         }
 
-        if (section == NavSection.HOME && popularMovies.size >= 3) {
+        if (section == NavSection.HOME && safePopularMovies.size >= 3) {
             item(key = "top_10_section") {
                 TopTenCarousel(
                     title = "TOP 10 EM ALTA HOJE",
-                    items = popularMovies,
+                    items = safePopularMovies,
                     onOpenItem = onOpenItemDetails
                 )
             }
         }
 
-        if (recentItems.isNotEmpty()) {
+        if (safeRecentItems.isNotEmpty()) {
             item(key = "recent_section") {
                 SectionCarousel(
                     title = if (selectedMediaType != null) "Recentes em ${selectedMediaType.label}" else "Adicionados Recentemente",
-                    items = recentItems,
+                    items = safeRecentItems,
                     onOpenItem = onOpenItemDetails
                 )
             }
         }
 
-        if (section != NavSection.MOVIES && featuredSeries.isNotEmpty()) {
+        if (section != NavSection.MOVIES && safeFeaturedSeries.isNotEmpty()) {
             item(key = "series_section") {
                 SectionCarousel(
                     title = "Séries em Destaque",
-                    items = featuredSeries,
+                    items = safeFeaturedSeries,
                     onOpenItem = onOpenItemDetails
                 )
             }
         }
 
         if (section != NavSection.HOME) {
-            items(categories, key = { "cat_row_${it.category}" }) { catItem ->
-                val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$hideAdult"
+            items(safeCategories, key = { "cat_row_${it.category}" }) { catItem ->
+                val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$effectiveHideAdult"
                 val previewItems = categoryPreviews[previewKey].orEmpty()
 
                 LaunchedEffect(previewKey) {
