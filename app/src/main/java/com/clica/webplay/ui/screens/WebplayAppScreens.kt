@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -445,7 +446,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                             currentSection = NavSection.GUIDE
                                             viewModel.selectMediaTypeFilter(MediaType.LIVE_CHANNEL)
                                         },
-                                        onOpenCategoriesDrawer = if (!isTvOrLargeScreen && state.categories.isNotEmpty()) {
+                                        onOpenCategoriesDrawer = if (currentSection != NavSection.HOME && !isTvOrLargeScreen && state.categories.isNotEmpty()) {
                                             { showMobileCategoriesDrawer = true }
                                         } else null,
                                         onQuickPlay = { item -> handleItemClick(item) }
@@ -467,7 +468,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 }
             }
 
-            val isCatalogSection = currentSection in setOf(NavSection.HOME, NavSection.MOVIES, NavSection.SERIES)
+            val isCatalogSection = currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)
             val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay && state.categories.isNotEmpty()
             val categorySidebarTitle = when (currentSection) {
                 NavSection.MOVIES -> "CATEGORIAS • FILMES"
@@ -633,6 +634,7 @@ private fun AdultPinUnlockDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
         containerColor = BgGraphite,
         title = {
             Text(
@@ -642,9 +644,18 @@ private fun AdultPinUnlockDialog(
             )
         },
         text = {
+            BackHandler(enabled = true) { onDismiss() }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                        ) {
+                            onDismiss()
+                            true
+                        } else false
+                    }
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -721,14 +732,24 @@ internal fun ParentalControlSettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
         containerColor = BgGraphite,
         title = {
             Text("Controle Parental", color = Color.White, fontWeight = FontWeight.Bold)
         },
         text = {
+            BackHandler(enabled = true) { onDismiss() }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                        ) {
+                            onDismiss()
+                            true
+                        } else false
+                    }
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

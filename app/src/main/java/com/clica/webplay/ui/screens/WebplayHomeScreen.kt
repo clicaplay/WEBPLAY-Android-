@@ -266,21 +266,33 @@ internal fun StreamingHomeScreen(
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (onOpenCategoriesDrawer != null) {
-                            IconButton(onClick = onOpenCategoriesDrawer) {
-                                Icon(Icons.Default.Menu, contentDescription = "Categorias", tint = Color.White)
-                            }
+                            TopBarFocusIconButton(
+                                icon = Icons.Default.Menu,
+                                contentDescription = "Categorias",
+                                tint = Color.White,
+                                onClick = onOpenCategoriesDrawer
+                            )
                         }
-                        IconButton(onClick = onOpenGuide) {
-                            Icon(Icons.Default.CalendarMonth, contentDescription = "Guia TV", tint = Color.White)
-                        }
-                        IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = "Buscar", tint = Color.White)
-                        }
-                        IconButton(onClick = onOpenServers) {
-                            Icon(Icons.Default.Dns, contentDescription = "Servidores", tint = AccentRed)
-                        }
+                        TopBarFocusIconButton(
+                            icon = Icons.Default.CalendarMonth,
+                            contentDescription = "Guia TV",
+                            tint = Color.White,
+                            onClick = onOpenGuide
+                        )
+                        TopBarFocusIconButton(
+                            icon = Icons.Default.Search,
+                            contentDescription = "Buscar",
+                            tint = Color.White,
+                            onClick = onOpenSearch
+                        )
+                        TopBarFocusIconButton(
+                            icon = Icons.Default.Dns,
+                            contentDescription = "Servidores",
+                            tint = AccentRed,
+                            onClick = onOpenServers
+                        )
                     }
                 }
             }
@@ -317,9 +329,11 @@ internal fun StreamingHomeScreen(
             }
         }
 
-        item(key = "server_filter_bar") {
-            Column(modifier = Modifier.padding(top = 10.dp)) {
+        val activeServers = servers.filter { it.isActive }
+        if (activeServers.size >= 2) {
+            item(key = "server_filter_bar") {
                 LazyRow(
+                    modifier = Modifier.padding(top = 10.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -330,29 +344,13 @@ internal fun StreamingHomeScreen(
                             onClick = { onSelectServer(null) }
                         )
                     }
-                    items(servers.filter { it.isActive }) { server ->
+                    items(activeServers) { server ->
                         PremiumFilterPill(
                             text = server.customName,
                             selected = selectedServerId == server.id,
                             statusOnline = server.connectionStatus == ConnectionStatus.ONLINE,
                             onClick = { onSelectServer(server.id) }
                         )
-                    }
-                }
-
-                if (categories.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(categories, key = { "pill_${it.category}" }) { catItem ->
-                            PremiumFilterPill(
-                                text = "${catItem.category} (${catItem.itemCount})",
-                                selected = false,
-                                onClick = { onOpenCategoryAll(catItem.category) }
-                            )
-                        }
                     }
                 }
             }
@@ -388,22 +386,24 @@ internal fun StreamingHomeScreen(
             }
         }
 
-        items(categories, key = { "cat_row_${it.category}" }) { catItem ->
-            val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$hideAdult"
-            val previewItems = categoryPreviews[previewKey].orEmpty()
+        if (section != NavSection.HOME) {
+            items(categories, key = { "cat_row_${it.category}" }) { catItem ->
+                val previewKey = "${catItem.category}_${selectedServerId}_${selectedMediaType?.name}_$hideAdult"
+                val previewItems = categoryPreviews[previewKey].orEmpty()
 
-            LaunchedEffect(previewKey) {
-                onRequestCategoryPreview(catItem.category)
-            }
+                LaunchedEffect(previewKey) {
+                    onRequestCategoryPreview(catItem.category)
+                }
 
-            if (previewItems.isNotEmpty()) {
-                CategoryPreviewRow(
-                    categoryName = catItem.category,
-                    totalCount = catItem.itemCount,
-                    items = previewItems,
-                    onOpenItem = onOpenItemDetails,
-                    onSeeAll = { onOpenCategoryAll(catItem.category) }
-                )
+                if (previewItems.isNotEmpty()) {
+                    CategoryPreviewRow(
+                        categoryName = catItem.category,
+                        totalCount = catItem.itemCount,
+                        items = previewItems,
+                        onOpenItem = onOpenItemDetails,
+                        onSeeAll = { onOpenCategoryAll(catItem.category) }
+                    )
+                }
             }
         }
     }
@@ -493,26 +493,43 @@ private fun HeroBannerContent(
 
             Spacer(Modifier.height(12.dp))
 
+            val playInteraction = remember { MutableInteractionSource() }
+            val isPlayFocused by playInteraction.collectIsFocusedAsState()
+            val playScale by animateFloatAsState(if (isPlayFocused) 1.08f else 1f, tween(140), label = "heroPlayScale")
+
+            val listInteraction = remember { MutableInteractionSource() }
+            val isListFocused by listInteraction.collectIsFocusedAsState()
+            val listScale by animateFloatAsState(if (isListFocused) 1.08f else 1f, tween(140), label = "heroListScale")
+
+            val infoInteraction = remember { MutableInteractionSource() }
+            val isInfoFocused by infoInteraction.collectIsFocusedAsState()
+            val infoScale by animateFloatAsState(if (isInfoFocused) 1.14f else 1f, tween(140), label = "heroInfoScale")
+
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
                     onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                    interactionSource = playInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isPlayFocused) AccentRed else Color.White
+                    ),
+                    border = if (isPlayFocused) BorderStroke(3.dp, Color.White) else null,
                     shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.scale(playScale)
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = if (isPlayFocused) Color.White else Color.Black,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Assistir",
-                        color = Color.Black,
+                        color = if (isPlayFocused) Color.White else Color.Black,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
@@ -520,10 +537,17 @@ private fun HeroBannerContent(
 
                 OutlinedButton(
                     onClick = onToggleMyList,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgGraphite.copy(alpha = 0.75f)),
+                    interactionSource = listInteraction,
+                    border = BorderStroke(
+                        width = if (isListFocused) 3.dp else 1.dp,
+                        color = if (isListFocused) Color.White else Color.White.copy(alpha = 0.45f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isListFocused) AccentRed else BgGraphite.copy(alpha = 0.75f)
+                    ),
                     shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.scale(listScale)
                 ) {
                     Icon(
                         imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
@@ -535,17 +559,26 @@ private fun HeroBannerContent(
                     Text(
                         text = if (isInMyList) "Na Lista" else "Minha Lista",
                         color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (isListFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
                         fontSize = 13.sp
                     )
                 }
 
                 IconButton(
                     onClick = onInfo,
+                    interactionSource = infoInteraction,
                     modifier = Modifier
-                        .size(40.dp)
-                        .background(BgGraphite.copy(alpha = 0.75f), CircleShape)
-                        .border(1.dp, BorderSubtle, CircleShape)
+                        .size(42.dp)
+                        .scale(infoScale)
+                        .background(
+                            if (isInfoFocused) AccentRed else BgGraphite.copy(alpha = 0.75f),
+                            CircleShape
+                        )
+                        .border(
+                            width = if (isInfoFocused) 3.dp else 1.dp,
+                            color = if (isInfoFocused) Color.White else BorderSubtle,
+                            shape = CircleShape
+                        )
                 ) {
                     Icon(
                         imageVector = Icons.Default.Info,
@@ -623,8 +656,8 @@ private fun TopTenPosterCard(
                 .clip(RoundedCornerShape(10.dp))
                 .background(BgGraphite)
                 .border(
-                    width = if (isFocused) 2.dp else 1.dp,
-                    color = if (isFocused) AccentRed else BorderSubtle,
+                    width = if (isFocused) 3.dp else 1.dp,
+                    color = if (isFocused) Color.White else BorderSubtle,
                     shape = RoundedCornerShape(10.dp)
                 )
         ) {
@@ -758,8 +791,8 @@ private fun ContinueWatchingCard(
             .clip(RoundedCornerShape(10.dp))
             .background(BgGraphite)
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) AccentRed else BorderSubtle,
+                width = if (isFocused) 3.dp else 1.dp,
+                color = if (isFocused) Color.White else BorderSubtle,
                 shape = RoundedCornerShape(10.dp)
             )
             .focusable(interactionSource = interactionSource)
@@ -1039,5 +1072,41 @@ internal fun CategoryFullGridScreen(
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun TopBarFocusIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.14f else 1f, tween(140), label = "topBarIconScale")
+
+    IconButton(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = Modifier
+            .size(40.dp)
+            .scale(scale)
+            .background(
+                if (isFocused) AccentRed else Color.Black.copy(alpha = 0.35f),
+                CircleShape
+            )
+            .border(
+                width = if (isFocused) 2.5.dp else 0.dp,
+                color = if (isFocused) Color.White else Color.Transparent,
+                shape = CircleShape
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) Color.White else tint
+        )
     }
 }

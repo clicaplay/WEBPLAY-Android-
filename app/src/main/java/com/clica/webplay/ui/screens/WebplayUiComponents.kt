@@ -141,20 +141,26 @@ internal fun PremiumFilterPill(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
+    val scale by animateFloatAsState(if (isFocused) 1.07f else 1f, tween(140), label = "pillScale")
     Surface(
         modifier = Modifier
+            .scale(scale)
             .clip(RoundedCornerShape(20.dp))
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = when {
-                    isFocused -> AccentRed
-                    selected -> AccentRed.copy(alpha = 0.8f)
+                    isFocused -> Color.White
+                    selected -> AccentRed.copy(alpha = 0.85f)
                     else -> BorderSubtle
                 },
                 shape = RoundedCornerShape(20.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        color = if (selected) AccentRed else BgGraphite,
+        color = when {
+            isFocused -> AccentRed
+            selected -> AccentRed
+            else -> BgGraphite
+        },
         shape = RoundedCornerShape(20.dp)
     ) {
         Row(
@@ -211,7 +217,7 @@ internal fun PosterMediaCard(
                 .clip(RoundedCornerShape(10.dp))
                 .background(BgGraphite)
                 .border(
-                    width = if (isFocused) 2.5.dp else 1.dp,
+                    width = if (isFocused) 3.dp else 1.dp,
                     color = if (isFocused) Color.White else BorderSubtle,
                     shape = RoundedCornerShape(10.dp)
                 )
