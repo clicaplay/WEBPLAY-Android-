@@ -35,7 +35,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -783,7 +785,17 @@ internal fun ParentalControlSettingsDialog(
     onLockNow: () -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
-    val initialFocusRequester = remember { FocusRequester() }
+    val configuration = LocalConfiguration.current
+    val isLargeScreen = configuration.screenWidthDp >= 600
+
+    val pinFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
+    val currentPinFocus = remember { FocusRequester() }
+    val questionFocus = remember { FocusRequester() }
+    val answerFocus = remember { FocusRequester() }
+    val closeBtnFocus = remember { FocusRequester() }
+    val primaryBtnFocus = remember { FocusRequester() }
+
     var mode by remember { mutableStateOf(if (parentalState.hasPin) "MANAGE" else "SETUP") }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
@@ -798,11 +810,43 @@ internal fun ParentalControlSettingsDialog(
         onDismiss()
     }
 
+    fun submitPrimaryAction() {
+        keyboardController?.hide()
+        when (mode) {
+            "SETUP" -> {
+                val res = onSetupPin(pin.trim(), confirmPin.trim(), question.trim(), answer.trim())
+                feedback = res.exceptionOrNull()?.message ?: "PIN configurado com sucesso."
+                isError = res.isFailure
+                if (res.isSuccess) mode = "MANAGE"
+            }
+            "CHANGE" -> {
+                val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
+                feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
+                isError = res.isFailure
+                if (res.isSuccess) mode = "MANAGE"
+            }
+            "RESET" -> {
+                val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
+                feedback = res.exceptionOrNull()?.message ?: "PIN redefinido com sucesso."
+                isError = res.isFailure
+                if (res.isSuccess) mode = "MANAGE"
+            }
+            else -> closeDialog()
+        }
+    }
+
     BackHandler(enabled = true) { closeDialog() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(mode) {
         delay(80L)
-        runCatching { initialFocusRequester.requestFocus() }
+        runCatching {
+            when (mode) {
+                "SETUP" -> pinFocus.requestFocus()
+                "CHANGE" -> currentPinFocus.requestFocus()
+                "RESET" -> answerFocus.requestFocus()
+                else -> if (parentalState.isLocked) pinFocus.requestFocus() else primaryBtnFocus.requestFocus()
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -821,6 +865,36 @@ internal fun ParentalControlSettingsDialog(
         }
     }
 
+    fun Modifier.dpadFieldNav(
+        upTarget: FocusRequester? = null,
+        downTarget: FocusRequester? = null
+    ): Modifier = this.onPreviewKeyEvent { keyEvent ->
+        if (keyEvent.type == KeyEventType.KeyDown) {
+            when {
+                keyEvent.key == Key.DirectionDown && downTarget != null -> {
+                    keyboardController?.hide()
+                    runCatching { downTarget.requestFocus() }
+                    true
+                }
+                keyEvent.key == Key.DirectionUp && upTarget != null -> {
+                    keyboardController?.hide()
+                    runCatching { upTarget.requestFocus() }
+                    true
+                }
+                else -> false
+            }
+        } else {
+            false
+        }
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AccentRed,
+        unfocusedBorderColor = BorderSubtle,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -828,7 +902,7 @@ internal fun ParentalControlSettingsDialog(
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { closeDialog() })
             }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -837,8 +911,8 @@ internal fun ParentalControlSettingsDialog(
             border = BorderStroke(1.5.dp, BorderSubtle),
             shadowElevation = 16.dp,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(if (isLargeScreen) 0.88f else 0.94f)
+                .widthIn(max = if (isLargeScreen) 640.dp else 460.dp)
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = {})
                 }
@@ -847,65 +921,15 @@ internal fun ParentalControlSettingsDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Controle Parental",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ParentalFocusActionButton(
-                            text = "Fechar",
-                            isPrimary = false,
-                            onClick = { closeDialog() },
-                            modifier = Modifier.focusRequester(initialFocusRequester)
-                        )
-                        when (mode) {
-                            "SETUP" -> ParentalFocusActionButton(
-                                text = "Salvar PIN",
-                                isPrimary = true,
-                                onClick = {
-                                    keyboardController?.hide()
-                                    val res = onSetupPin(pin.trim(), confirmPin.trim(), question.trim(), answer.trim())
-                                    feedback = res.exceptionOrNull()?.message ?: "PIN configurado com sucesso."
-                                    isError = res.isFailure
-                                    if (res.isSuccess) mode = "MANAGE"
-                                }
-                            )
-                            "CHANGE" -> ParentalFocusActionButton(
-                                text = "Alterar",
-                                isPrimary = true,
-                                onClick = {
-                                    keyboardController?.hide()
-                                    val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
-                                    feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
-                                    isError = res.isFailure
-                                    if (res.isSuccess) mode = "MANAGE"
-                                }
-                            )
-                            "RESET" -> ParentalFocusActionButton(
-                                text = "Redefinir",
-                                isPrimary = true,
-                                onClick = {
-                                    keyboardController?.hide()
-                                    val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
-                                    feedback = res.exceptionOrNull()?.message ?: "PIN redefinido com sucesso."
-                                    isError = res.isFailure
-                                    if (res.isSuccess) mode = "MANAGE"
-                                }
-                            )
-                            else -> Unit
-                        }
-                    }
-                }
+                Text(
+                    text = "Controle Parental",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
 
                 if (parentalState.hasPin) {
                     Row(
@@ -932,62 +956,157 @@ internal fun ParentalControlSettingsDialog(
 
                 when (mode) {
                     "SETUP" -> {
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Novo PIN (4+ dígitos)", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = confirmPin,
-                            onValueChange = { confirmPin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Confirmar PIN", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = question,
-                            onValueChange = { question = it; feedback = null },
-                            singleLine = true,
-                            label = { Text("Pergunta de recuperação", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = answer,
-                            onValueChange = { answer = it; feedback = null },
-                            singleLine = true,
-                            label = { Text("Resposta secreta", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (isLargeScreen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pin,
+                                    onValueChange = { pin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(onNext = {
+                                        runCatching { confirmFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Novo PIN (4+ dígitos)", color = TextSecondary, fontSize = 12.sp) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(pinFocus)
+                                        .dpadFieldNav(downTarget = questionFocus)
+                                )
+                                OutlinedTextField(
+                                    value = confirmPin,
+                                    onValueChange = { confirmPin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(onNext = {
+                                        runCatching { questionFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Confirmar PIN", color = TextSecondary, fontSize = 12.sp) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(confirmFocus)
+                                        .dpadFieldNav(downTarget = answerFocus)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = question,
+                                    onValueChange = { question = it; feedback = null },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    keyboardActions = KeyboardActions(onNext = {
+                                        runCatching { answerFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Pergunta de recuperação", color = TextSecondary, fontSize = 12.sp) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(questionFocus)
+                                        .dpadFieldNav(upTarget = pinFocus, downTarget = closeBtnFocus)
+                                )
+                                OutlinedTextField(
+                                    value = answer,
+                                    onValueChange = { answer = it; feedback = null },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = {
+                                        keyboardController?.hide()
+                                        runCatching { primaryBtnFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Resposta secreta", color = TextSecondary, fontSize = 12.sp) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(answerFocus)
+                                        .dpadFieldNav(upTarget = confirmFocus, downTarget = primaryBtnFocus)
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = pin,
+                                onValueChange = { pin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(onNext = {
+                                    runCatching { confirmFocus.requestFocus() }
+                                }),
+                                label = { Text("Novo PIN (4+ dígitos)", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(pinFocus)
+                                    .dpadFieldNav(downTarget = confirmFocus)
+                            )
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = { confirmPin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(onNext = {
+                                    runCatching { questionFocus.requestFocus() }
+                                }),
+                                label = { Text("Confirmar PIN", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(confirmFocus)
+                                    .dpadFieldNav(upTarget = pinFocus, downTarget = questionFocus)
+                            )
+                            OutlinedTextField(
+                                value = question,
+                                onValueChange = { question = it; feedback = null },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = {
+                                    runCatching { answerFocus.requestFocus() }
+                                }),
+                                label = { Text("Pergunta de recuperação", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(questionFocus)
+                                    .dpadFieldNav(upTarget = confirmFocus, downTarget = answerFocus)
+                            )
+                            OutlinedTextField(
+                                value = answer,
+                                onValueChange = { answer = it; feedback = null },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = {
+                                    keyboardController?.hide()
+                                    runCatching { primaryBtnFocus.requestFocus() }
+                                }),
+                                label = { Text("Resposta secreta", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(answerFocus)
+                                    .dpadFieldNav(upTarget = questionFocus, downTarget = primaryBtnFocus)
+                            )
+                        }
                     }
                     "CHANGE" -> {
                         OutlinedTextField(
@@ -995,46 +1114,99 @@ internal fun ParentalControlSettingsDialog(
                             onValueChange = { currentPin = it; feedback = null },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword,
+                                imeAction = ImeAction.Next
+                            ),
+                            keyboardActions = KeyboardActions(onNext = {
+                                runCatching { pinFocus.requestFocus() }
+                            }),
                             label = { Text("PIN atual", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(currentPinFocus)
+                                .dpadFieldNav(downTarget = pinFocus)
                         )
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Novo PIN", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = confirmPin,
-                            onValueChange = { confirmPin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Confirmar novo PIN", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (isLargeScreen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pin,
+                                    onValueChange = { pin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(onNext = {
+                                        runCatching { confirmFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Novo PIN", color = TextSecondary) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(pinFocus)
+                                        .dpadFieldNav(upTarget = currentPinFocus, downTarget = closeBtnFocus)
+                                )
+                                OutlinedTextField(
+                                    value = confirmPin,
+                                    onValueChange = { confirmPin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = {
+                                        keyboardController?.hide()
+                                        runCatching { primaryBtnFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(confirmFocus)
+                                        .dpadFieldNav(upTarget = currentPinFocus, downTarget = primaryBtnFocus)
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = pin,
+                                onValueChange = { pin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Next
+                                ),
+                                label = { Text("Novo PIN", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(pinFocus)
+                                    .dpadFieldNav(upTarget = currentPinFocus, downTarget = confirmFocus)
+                            )
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = { confirmPin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Done
+                                ),
+                                label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(confirmFocus)
+                                    .dpadFieldNav(upTarget = pinFocus, downTarget = primaryBtnFocus)
+                            )
+                        }
                     }
                     "RESET" -> {
                         if (!parentalState.securityQuestion.isNullOrBlank()) {
@@ -1049,45 +1221,90 @@ internal fun ParentalControlSettingsDialog(
                             value = answer,
                             onValueChange = { answer = it; feedback = null },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = {
+                                runCatching { pinFocus.requestFocus() }
+                            }),
                             label = { Text("Resposta secreta", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(answerFocus)
+                                .dpadFieldNav(downTarget = pinFocus)
                         )
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Novo PIN", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = confirmPin,
-                            onValueChange = { confirmPin = it; feedback = null },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            label = { Text("Confirmar novo PIN", color = TextSecondary) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (isLargeScreen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pin,
+                                    onValueChange = { pin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(onNext = {
+                                        runCatching { confirmFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Novo PIN", color = TextSecondary) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(pinFocus)
+                                        .dpadFieldNav(upTarget = answerFocus, downTarget = closeBtnFocus)
+                                )
+                                OutlinedTextField(
+                                    value = confirmPin,
+                                    onValueChange = { confirmPin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.NumberPassword,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = {
+                                        keyboardController?.hide()
+                                        runCatching { primaryBtnFocus.requestFocus() }
+                                    }),
+                                    label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(confirmFocus)
+                                        .dpadFieldNav(upTarget = answerFocus, downTarget = primaryBtnFocus)
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = pin,
+                                onValueChange = { pin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                label = { Text("Novo PIN", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(pinFocus)
+                                    .dpadFieldNav(upTarget = answerFocus, downTarget = confirmFocus)
+                            )
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = { confirmPin = it; feedback = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                label = { Text("Confirmar novo PIN", color = TextSecondary) },
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(confirmFocus)
+                                    .dpadFieldNav(upTarget = pinFocus, downTarget = primaryBtnFocus)
+                            )
+                        }
                     }
                     else -> {
                         Text(
@@ -1107,13 +1324,11 @@ internal fun ParentalControlSettingsDialog(
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 label = { Text("PIN para desbloquear temporariamente", color = TextSecondary) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = AccentRed,
-                                    unfocusedBorderColor = BorderSubtle,
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(pinFocus)
+                                    .dpadFieldNav(downTarget = primaryBtnFocus)
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ParentalFocusActionButton(
@@ -1161,6 +1376,33 @@ internal fun ParentalControlSettingsDialog(
                         color = if (isError) StatusOffline else StatusOnline,
                         fontSize = 12.sp
                     )
+                }
+
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ParentalFocusActionButton(
+                        text = "Fechar",
+                        isPrimary = false,
+                        onClick = { closeDialog() },
+                        modifier = Modifier.focusRequester(closeBtnFocus)
+                    )
+                    if (mode != "MANAGE") {
+                        ParentalFocusActionButton(
+                            text = when (mode) {
+                                "SETUP" -> "Salvar PIN"
+                                "CHANGE" -> "Alterar"
+                                else -> "Redefinir"
+                            },
+                            isPrimary = true,
+                            onClick = { submitPrimaryAction() },
+                            modifier = Modifier.focusRequester(primaryBtnFocus)
+                        )
+                    }
                 }
             }
         }
