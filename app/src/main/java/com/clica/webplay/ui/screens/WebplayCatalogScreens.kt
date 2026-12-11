@@ -340,6 +340,7 @@ internal fun LiveChannelsScreen(
     var hasMore by remember { mutableStateOf(true) }
     val firstChannelFocusRequester = remember { FocusRequester() }
     val guideButtonFocusRequester = remember { FocusRequester() }
+    val destaquesFocusRequester = remember { FocusRequester() }
     var lastHandledFocusNonce by remember { mutableStateOf(0) }
 
     val channelCategories = remember(homeState.categories) {
@@ -372,10 +373,18 @@ internal fun LiveChannelsScreen(
         loadPage(reset = true)
     }
 
-    LaunchedEffect(focusRequestNonce, isLoading, channels.size) {
-        if (isTvOrLargeScreen && focusRequestNonce > 0 && focusRequestNonce != lastHandledFocusNonce && !isLoading) {
-            delay(90L)
-            if (channels.isNotEmpty()) {
+    LaunchedEffect(focusRequestNonce, homeState.selectedMediaType, channelCategories.isNotEmpty(), isLoading) {
+        if (isTvOrLargeScreen &&
+            focusRequestNonce > 0 &&
+            focusRequestNonce != lastHandledFocusNonce &&
+            homeState.selectedMediaType == MediaType.LIVE_CHANNEL &&
+            !isLoading
+        ) {
+            selectedCategory = null
+            delay(100L)
+            if (channelCategories.isNotEmpty()) {
+                runCatching { destaquesFocusRequester.requestFocus() }
+            } else if (channels.isNotEmpty()) {
                 runCatching { firstChannelFocusRequester.requestFocus() }
             } else {
                 runCatching { guideButtonFocusRequester.requestFocus() }
@@ -393,6 +402,7 @@ internal fun LiveChannelsScreen(
                     activeCategoryName = selectedCategory,
                     onSelectAll = { selectedCategory = null },
                     onSelectCategory = { cat -> selectedCategory = cat },
+                    destaquesFocusRequester = destaquesFocusRequester,
                     modifier = Modifier.width(214.dp)
                 )
             }

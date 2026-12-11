@@ -520,8 +520,20 @@ internal fun LeftCategorySidebar(
     activeCategoryName: String?,
     onSelectAll: () -> Unit,
     onSelectCategory: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    destaquesFocusRequester: FocusRequester? = null,
+    focusRequestNonce: Int = 0
 ) {
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(focusRequestNonce) {
+        if (focusRequestNonce > 0 && destaquesFocusRequester != null) {
+            runCatching { listState.scrollToItem(0) }
+            delay(90L)
+            runCatching { destaquesFocusRequester.requestFocus() }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxHeight()
@@ -567,6 +579,7 @@ internal fun LeftCategorySidebar(
         )
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -576,7 +589,12 @@ internal fun LeftCategorySidebar(
                     label = "Destaques",
                     count = null,
                     selected = activeCategoryName == null,
-                    onClick = onSelectAll
+                    onClick = onSelectAll,
+                    modifier = if (destaquesFocusRequester != null) {
+                        Modifier.focusRequester(destaquesFocusRequester)
+                    } else {
+                        Modifier
+                    }
                 )
             }
             items(categories, key = { "cat_side_${it.category}" }) { cat ->
@@ -596,13 +614,14 @@ private fun CategorySidebarRow(
     label: String,
     count: Int?,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(

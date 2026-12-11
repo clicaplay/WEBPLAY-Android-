@@ -463,9 +463,12 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
                                     val previews by viewModel.categoryPreviews.collectAsState()
                                     val favoriteKeys by viewModel.favoriteKeys.collectAsState()
+                                    val hasFixedSidebar = isTvOrLargeScreen &&
+                                        currentSection in setOf(NavSection.MOVIES, NavSection.SERIES) &&
+                                        state.categories.isNotEmpty()
                                     StreamingHomeScreen(
                                         section = currentSection,
-                                        focusRequestNonce = if (currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)) sectionFocusNonce else 0,
+                                        focusRequestNonce = if (!hasFixedSidebar && currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)) sectionFocusNonce else 0,
                                         servers = state.servers,
                                         selectedServerId = state.selectedServerId,
                                         selectedMediaType = state.selectedMediaType,
@@ -521,6 +524,26 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
             val isCatalogSection = currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)
             val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay && state.categories.isNotEmpty()
+            val sidebarDestaquesFocusRequester = remember { FocusRequester() }
+            var lastHandledSidebarFocusNonce by remember { mutableStateOf(0) }
+            val expectedCatalogMediaType = when (currentSection) {
+                NavSection.MOVIES -> MediaType.MOVIE
+                NavSection.SERIES -> MediaType.SERIES
+                else -> null
+            }
+
+            LaunchedEffect(currentSection, sectionFocusNonce, showFixedCategorySidebar, state.selectedMediaType) {
+                if (showFixedCategorySidebar &&
+                    sectionFocusNonce > 0 &&
+                    sectionFocusNonce != lastHandledSidebarFocusNonce &&
+                    state.selectedMediaType == expectedCatalogMediaType
+                ) {
+                    delay(100L)
+                    runCatching { sidebarDestaquesFocusRequester.requestFocus() }
+                    lastHandledSidebarFocusNonce = sectionFocusNonce
+                }
+            }
+
             val categorySidebarTitle = when (currentSection) {
                 NavSection.MOVIES -> "CATEGORIAS • FILMES"
                 NavSection.SERIES -> "CATEGORIAS • SÉRIES"
@@ -574,6 +597,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     activeCategoryName = catName
                                     viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
                                 },
+                                destaquesFocusRequester = sidebarDestaquesFocusRequester,
                                 modifier = Modifier.width(214.dp)
                             )
                         }
