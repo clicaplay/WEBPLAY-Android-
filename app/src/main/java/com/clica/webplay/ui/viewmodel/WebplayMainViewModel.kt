@@ -218,12 +218,14 @@ class WebplayMainViewModel(
     ) { servers, serverId, mediaType, hideAdult ->
         HomeQueryParams(servers, serverId, mediaType, hideAdult)
     }.flatMapLatest { params ->
+        // Na aba Início (mediaType == null), conteúdos adultos permanecem sempre ocultos mesmo com PIN desbloqueado
+        val effectiveHideAdult = params.hideAdult || params.mediaType == null
         combine(
-            repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, params.hideAdult),
-            repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, params.hideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, params.hideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, params.hideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, params.hideAdult)
+            repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, effectiveHideAdult),
+            repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, effectiveHideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, effectiveHideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, effectiveHideAdult),
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
         ) { totalCount, categories, recent, movies, series ->
             WebplayUiState(
                 servers = params.servers,
@@ -278,7 +280,8 @@ class WebplayMainViewModel(
                     isAdult = ContentClassifier.isAdultContent(hist.title, "")
                 )
 
-            if (pState.isLocked && resolvedMedia.isAdult) return@mapNotNull null
+            val isAdultEntry = resolvedMedia.isAdult || ContentClassifier.isAdultContent(resolvedMedia.title, resolvedMedia.category)
+            if (isAdultEntry) return@mapNotNull null
             ContinueWatchingUiModel(history = hist, mediaItem = resolvedMedia)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -651,7 +654,7 @@ class WebplayMainViewModel(
     }
 
     fun loadCategoryPreviewIfNeeded(category: String, serverId: Long?, type: MediaType?) {
-        val hideAdult = parentalState.value.isLocked
+        val hideAdult = parentalState.value.isLocked || type == null
         val key = "${category}_${serverId}_${type?.name}_$hideAdult"
         if (_categoryPreviews.value.containsKey(key)) return
         viewModelScope.launch {
