@@ -62,6 +62,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -629,36 +630,83 @@ private fun AdultPinUnlockDialog(
     onDismiss: () -> Unit,
     onUnlockSuccess: (String) -> Boolean
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     var pinInput by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
-        containerColor = BgGraphite,
-        title = {
-            Text(
-                text = "Bloqueio Parental",
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            BackHandler(enabled = true) { onDismiss() }
+    fun closeDialog() {
+        keyboardController?.hide()
+        onDismiss()
+    }
+
+    BackHandler(enabled = true) { closeDialog() }
+
+    DisposableEffect(Unit) {
+        WebplayRemoteKeyDispatcher.setHandler { ev ->
+            if (ev.keyCode == AndroidKeyEvent.KEYCODE_BACK || ev.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE) {
+                if (ev.action == AndroidKeyEvent.ACTION_UP) {
+                    closeDialog()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        onDispose {
+            WebplayRemoteKeyDispatcher.setHandler(null)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.80f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { closeDialog() }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = BgGraphite,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.5.dp, BorderSubtle),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 460.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type == KeyEventType.KeyDown &&
-                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
-                        ) {
-                            onDismiss()
-                            true
-                        } else false
-                    }
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Bloqueio Parental",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    ParentalFocusActionButton(
+                        text = "Fechar",
+                        isPrimary = false,
+                        onClick = { closeDialog() }
+                    )
+                }
+
                 Text(
                     text = if (parentalState.hasPin) {
                         "Digite o PIN parental para desbloquear o conteúdo."
@@ -668,6 +716,7 @@ private fun AdultPinUnlockDialog(
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
+
                 OutlinedTextField(
                     value = pinInput,
                     onValueChange = {
@@ -683,31 +732,38 @@ private fun AdultPinUnlockDialog(
                         unfocusedBorderColor = BorderSubtle,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 )
+
                 if (errorMsg != null) {
                     Text(errorMsg!!, color = StatusOffline, fontSize = 12.sp)
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (!onUnlockSuccess(pinInput.trim())) {
-                        errorMsg = "PIN inválido."
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
-            ) {
-                Text("Desbloquear", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = TextSecondary)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ParentalFocusActionButton(
+                        text = "Cancelar",
+                        isPrimary = false,
+                        onClick = { closeDialog() }
+                    )
+                    ParentalFocusActionButton(
+                        text = "Desbloquear",
+                        isPrimary = true,
+                        onClick = {
+                            keyboardController?.hide()
+                            if (!onUnlockSuccess(pinInput.trim())) {
+                                errorMsg = "PIN inválido."
+                            }
+                        }
+                    )
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -721,6 +777,7 @@ internal fun ParentalControlSettingsDialog(
     onUnlockTemp: (String) -> Boolean,
     onLockNow: () -> Unit
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     var mode by remember { mutableStateOf(if (parentalState.hasPin) "MANAGE" else "SETUP") }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
@@ -730,29 +787,79 @@ internal fun ParentalControlSettingsDialog(
     var feedback by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
-        containerColor = BgGraphite,
-        title = {
-            Text("Controle Parental", color = Color.White, fontWeight = FontWeight.Bold)
-        },
-        text = {
-            BackHandler(enabled = true) { onDismiss() }
+    fun closeDialog() {
+        keyboardController?.hide()
+        onDismiss()
+    }
+
+    BackHandler(enabled = true) { closeDialog() }
+
+    DisposableEffect(Unit) {
+        WebplayRemoteKeyDispatcher.setHandler { ev ->
+            if (ev.keyCode == AndroidKeyEvent.KEYCODE_BACK || ev.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE) {
+                if (ev.action == AndroidKeyEvent.ACTION_UP) {
+                    closeDialog()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        onDispose {
+            WebplayRemoteKeyDispatcher.setHandler(null)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.80f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { closeDialog() }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = BgGraphite,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.5.dp, BorderSubtle),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 500.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type == KeyEventType.KeyDown &&
-                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
-                        ) {
-                            onDismiss()
-                            true
-                        } else false
-                    }
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Controle Parental",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    ParentalFocusActionButton(
+                        text = "Fechar",
+                        isPrimary = false,
+                        onClick = { closeDialog() }
+                    )
+                }
+
                 if (parentalState.hasPin) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -790,7 +897,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = confirmPin,
@@ -804,7 +912,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = question,
@@ -816,7 +925,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = answer,
@@ -828,7 +938,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     "CHANGE" -> {
@@ -844,7 +955,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = pin,
@@ -858,7 +970,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = confirmPin,
@@ -872,7 +985,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     "RESET" -> {
@@ -894,7 +1008,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = pin,
@@ -908,7 +1023,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = confirmPin,
@@ -922,7 +1038,8 @@ internal fun ParentalControlSettingsDialog(
                                 unfocusedBorderColor = BorderSubtle,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     else -> {
@@ -948,11 +1065,15 @@ internal fun ParentalControlSettingsDialog(
                                     unfocusedBorderColor = BorderSubtle,
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White
-                                )
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
+                                ParentalFocusActionButton(
+                                    text = "Desbloquear",
+                                    isPrimary = true,
                                     onClick = {
+                                        keyboardController?.hide()
                                         if (onUnlockTemp(pin.trim())) {
                                             feedback = "Desbloqueado temporariamente."
                                             isError = false
@@ -960,33 +1081,29 @@ internal fun ParentalControlSettingsDialog(
                                             feedback = "PIN incorreto."
                                             isError = true
                                         }
-                                    },
-                                    border = BorderStroke(1.dp, BorderSubtle)
-                                ) {
-                                    Text("Desbloquear", color = Color.White, fontSize = 12.sp)
-                                }
-                                OutlinedButton(
+                                    }
+                                )
+                                ParentalFocusActionButton(
+                                    text = "Desativar PIN",
+                                    isPrimary = false,
                                     onClick = {
+                                        keyboardController?.hide()
                                         val res = onSetEnabled(false, pin.trim())
                                         feedback = res.exceptionOrNull()?.message ?: "Bloqueio parental desativado."
                                         isError = res.isFailure
-                                    },
-                                    border = BorderStroke(1.dp, BorderSubtle)
-                                ) {
-                                    Text("Desativar PIN", color = TextSecondary, fontSize = 12.sp)
-                                }
+                                    }
+                                )
                             }
                         } else {
-                            OutlinedButton(
+                            ParentalFocusActionButton(
+                                text = "Bloquear agora",
+                                isPrimary = true,
                                 onClick = {
                                     onLockNow()
                                     feedback = "Bloqueio reativado."
                                     isError = false
-                                },
-                                border = BorderStroke(1.dp, BorderSubtle)
-                            ) {
-                                Text("Bloquear agora", color = Color.White, fontSize = 12.sp)
-                            }
+                                }
+                            )
                         }
                     }
                 }
@@ -998,56 +1115,104 @@ internal fun ParentalControlSettingsDialog(
                         fontSize = 12.sp
                     )
                 }
-            }
-        },
-        confirmButton = {
-            when (mode) {
-                "SETUP" -> Button(
-                    onClick = {
-                        val res = onSetupPin(pin.trim(), confirmPin.trim(), question.trim(), answer.trim())
-                        feedback = res.exceptionOrNull()?.message ?: "PIN configurado com sucesso."
-                        isError = res.isFailure
-                        if (res.isSuccess) mode = "MANAGE"
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+
+                Spacer(Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Salvar PIN", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-                "CHANGE" -> Button(
-                    onClick = {
-                        val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
-                        feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
-                        isError = res.isFailure
-                        if (res.isSuccess) mode = "MANAGE"
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
-                ) {
-                    Text("Alterar", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-                "RESET" -> Button(
-                    onClick = {
-                        val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
-                        feedback = res.exceptionOrNull()?.message ?: "PIN redefinido com sucesso."
-                        isError = res.isFailure
-                        if (res.isSuccess) mode = "MANAGE"
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
-                ) {
-                    Text("Redefinir", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-                else -> TextButton(onClick = onDismiss) {
-                    Text("Fechar", color = Color.White)
-                }
-            }
-        },
-        dismissButton = {
-            if (mode != "MANAGE") {
-                TextButton(onClick = onDismiss) {
-                    Text("Fechar", color = TextSecondary)
+                    if (mode != "MANAGE") {
+                        ParentalFocusActionButton(
+                            text = "Fechar",
+                            isPrimary = false,
+                            onClick = { closeDialog() }
+                        )
+                    }
+                    when (mode) {
+                        "SETUP" -> ParentalFocusActionButton(
+                            text = "Salvar PIN",
+                            isPrimary = true,
+                            onClick = {
+                                keyboardController?.hide()
+                                val res = onSetupPin(pin.trim(), confirmPin.trim(), question.trim(), answer.trim())
+                                feedback = res.exceptionOrNull()?.message ?: "PIN configurado com sucesso."
+                                isError = res.isFailure
+                                if (res.isSuccess) mode = "MANAGE"
+                            }
+                        )
+                        "CHANGE" -> ParentalFocusActionButton(
+                            text = "Alterar",
+                            isPrimary = true,
+                            onClick = {
+                                keyboardController?.hide()
+                                val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
+                                feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
+                                isError = res.isFailure
+                                if (res.isSuccess) mode = "MANAGE"
+                            }
+                        )
+                        "RESET" -> ParentalFocusActionButton(
+                            text = "Redefinir",
+                            isPrimary = true,
+                            onClick = {
+                                keyboardController?.hide()
+                                val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
+                                feedback = res.exceptionOrNull()?.message ?: "PIN redefinido com sucesso."
+                                isError = res.isFailure
+                                if (res.isSuccess) mode = "MANAGE"
+                            }
+                        )
+                        else -> ParentalFocusActionButton(
+                            text = "Fechar",
+                            isPrimary = true,
+                            onClick = { closeDialog() }
+                        )
+                    }
                 }
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun ParentalFocusActionButton(
+    text: String,
+    isPrimary: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.07f else 1f, tween(140), label = "pinBtnScale")
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        color = when {
+            isFocused -> AccentRed
+            isPrimary -> AccentRed
+            else -> BgGraphiteLight
+        },
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.5.dp else 1.dp,
+            color = when {
+                isFocused -> Color.White
+                isPrimary -> AccentRed
+                else -> BorderSubtle
+            }
+        ),
+        modifier = Modifier.scale(scale)
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+        )
+    }
 }
 
 @Composable
