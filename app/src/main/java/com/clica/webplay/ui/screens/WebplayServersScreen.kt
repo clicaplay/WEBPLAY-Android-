@@ -175,9 +175,11 @@ internal fun ServersManagementScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-                    }
+                    WebplayFocusIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Voltar",
+                        onClick = onBack
+                    )
                     Column {
                         Text(
                             text = "Servidores",
@@ -193,29 +195,21 @@ internal fun ServersManagementScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = onRefreshAll,
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Sincronizar", color = Color.White, fontSize = 12.sp)
-                    }
-
-                    Button(
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WebplayFocusOutlinedButton(
+                        text = "Sincronizar",
+                        icon = Icons.Default.Refresh,
+                        containerColorIdle = BgGraphite,
+                        onClick = onRefreshAll
+                    )
+                    WebplayFocusButton(
+                        text = "Novo",
+                        icon = Icons.Default.Add,
                         onClick = {
                             editingServer = null
                             showFormDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Novo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                        }
+                    )
                 }
             }
         }
@@ -268,22 +262,17 @@ internal fun ServersManagementScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onSyncCentralPanel,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(Icons.Default.CloudSync, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sincronizar Painel", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = onLogoutAccount,
-                                border = BorderStroke(1.dp, BorderSubtle),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("Sair da Conta", color = StatusOffline, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                            WebplayFocusButton(
+                                text = "Sincronizar Painel",
+                                icon = Icons.Default.CloudSync,
+                                onClick = onSyncCentralPanel
+                            )
+                            WebplayFocusOutlinedButton(
+                                text = "Sair da Conta",
+                                textColor = StatusOffline,
+                                containerColorIdle = BgGraphiteLight,
+                                onClick = onLogoutAccount
+                            )
                         }
                     }
                 }
@@ -444,33 +433,29 @@ internal fun ServersManagementScreen(
 
                     Spacer(Modifier.height(10.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onRefreshServer(srv) },
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Atualizar", color = Color.White, fontSize = 12.sp)
-                        }
-
-                        OutlinedButton(
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WebplayFocusOutlinedButton(
+                            text = "Atualizar",
+                            icon = Icons.Default.Refresh,
+                            onClick = { onRefreshServer(srv) }
+                        )
+                        WebplayFocusOutlinedButton(
+                            text = "Editar",
+                            icon = Icons.Default.Edit,
                             onClick = {
                                 editingServer = srv
                                 showFormDialog = true
-                            },
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Editar", color = Color.White, fontSize = 12.sp)
-                        }
-
-                        IconButton(onClick = { serverToDelete = srv }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Excluir", tint = StatusOffline)
-                        }
+                            }
+                        )
+                        WebplayFocusIconButton(
+                            icon = Icons.Default.Delete,
+                            contentDescription = "Excluir",
+                            tint = StatusOffline,
+                            onClick = { serverToDelete = srv }
+                        )
                     }
                 }
             }
@@ -530,26 +515,12 @@ internal fun ServersManagementScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        Button(
-                            onClick = onTriggerManualSync,
+                        WebplayFocusButton(
+                            text = if (hasAnySyncing) "Atualizando..." else "Atualizar agora",
+                            icon = Icons.Default.Refresh,
                             enabled = !hasAnySyncing,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = if (hasAnySyncing) "Atualizando..." else "Atualizar agora",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                            onClick = onTriggerManualSync
+                        )
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -651,15 +622,13 @@ internal fun ServersManagementScreen(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { showParentalDialog = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = BgGraphiteLight),
-                        border = BorderStroke(1.dp, BorderSubtle)
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Configurar", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    WebplayFocusOutlinedButton(
+                        text = "Configurar",
+                        icon = Icons.Default.Lock,
+                        iconTint = AccentRed,
+                        containerColorIdle = BgGraphiteLight,
+                        onClick = { showParentalDialog = true }
+                    )
                 }
             }
         }

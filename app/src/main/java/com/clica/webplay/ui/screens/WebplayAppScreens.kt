@@ -119,6 +119,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
 
     var currentSection by remember { mutableStateOf(NavSection.HOME) }
+    var sectionFocusNonce by remember { mutableStateOf(0) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var activeCategoryName by remember { mutableStateOf<String?>(null) }
@@ -385,6 +386,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     servers = state.servers,
                                     selectedServerId = state.selectedServerId,
                                     favoriteKeys = favoriteKeys,
+                                    focusRequestNonce = sectionFocusNonce,
                                     onSelectServer = viewModel::selectServerFilter,
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onPlayChannel = { ch -> handleItemClick(ch) },
@@ -418,6 +420,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     val favoriteKeys by viewModel.favoriteKeys.collectAsState()
                                     StreamingHomeScreen(
                                         section = currentSection,
+                                        focusRequestNonce = if (currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)) sectionFocusNonce else 0,
                                         servers = state.servers,
                                         selectedServerId = state.selectedServerId,
                                         selectedMediaType = state.selectedMediaType,
@@ -484,6 +487,9 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 showMobileCategoriesDrawer = false
                 activeCategoryName = null
                 currentSection = sec
+                if (isTvOrLargeScreen && sec in setOf(NavSection.MOVIES, NavSection.SERIES, NavSection.CHANNELS)) {
+                    sectionFocusNonce++
+                }
                 when (sec) {
                     NavSection.MOVIES -> viewModel.selectMediaTypeFilter(MediaType.MOVIE)
                     NavSection.SERIES -> viewModel.selectMediaTypeFilter(MediaType.SERIES)

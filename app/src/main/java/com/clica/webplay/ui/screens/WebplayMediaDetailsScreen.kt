@@ -16,6 +16,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -662,15 +663,25 @@ private fun EpisodeRowCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val thumb = episode.thumbnailUrl?.takeIf { it.isNotBlank() } ?: fallbackCover
+    val rowBg by animateColorAsState(
+        targetValue = if (isFocused) AccentRed.copy(alpha = 0.24f) else BgGraphite,
+        animationSpec = tween(140),
+        label = "epRowBg"
+    )
+    val rowBorder by animateColorAsState(
+        targetValue = if (isFocused) Color.White else BorderSubtle,
+        animationSpec = tween(140),
+        label = "epRowBorder"
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(BgGraphite)
+            .background(rowBg)
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) AccentRed else BorderSubtle,
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = rowBorder,
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
@@ -702,7 +713,12 @@ private fun EpisodeRowCard(
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+                    .background(if (isFocused) AccentRed else Color.Black.copy(alpha = 0.65f), CircleShape)
+                    .border(
+                        width = if (isFocused) 1.5.dp else 0.dp,
+                        color = if (isFocused) Color.White else Color.Transparent,
+                        shape = CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))

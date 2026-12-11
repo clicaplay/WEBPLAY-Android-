@@ -16,6 +16,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -193,7 +194,8 @@ internal fun PremiumFilterPill(
 @Composable
 internal fun PosterMediaCard(
     item: MediaItemEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -202,13 +204,26 @@ internal fun PosterMediaCard(
     val cardHeight = if (isLargeScreen) 202.dp else 168.dp
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(150), label = "posterScale")
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(140), label = "posterScale")
+    val cardBg by animateColorAsState(
+        targetValue = if (isFocused) AccentRed.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = tween(140),
+        label = "posterBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else BorderSubtle,
+        animationSpec = tween(140),
+        label = "posterBorder"
+    )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(cardWidth)
             .scale(scale)
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(3.dp)
     ) {
         Box(
             modifier = Modifier
@@ -218,7 +233,7 @@ internal fun PosterMediaCard(
                 .background(BgGraphite)
                 .border(
                     width = if (isFocused) 3.dp else 1.dp,
-                    color = if (isFocused) Color.White else BorderSubtle,
+                    color = borderColor,
                     shape = RoundedCornerShape(10.dp)
                 )
         ) {
@@ -243,9 +258,10 @@ internal fun PosterMediaCard(
             text = item.title,
             color = if (isFocused) Color.White else TextSecondary,
             fontSize = 12.sp,
-            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
         )
     }
 }
@@ -628,5 +644,182 @@ private fun CategorySidebarRow(
                 fontWeight = FontWeight.SemiBold
             )
         }
+    }
+}
+
+
+@Composable
+internal fun WebplayFocusButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconTint: Color = Color.White,
+    containerColor: Color = AccentRed,
+    textColor: Color = Color.White,
+    enabled: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused && enabled) 1.05f else 1f, tween(140), label = "wpBtnScale")
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> BgGraphiteLight.copy(alpha = 0.5f)
+            isFocused -> AccentRed
+            else -> containerColor
+        },
+        animationSpec = tween(140),
+        label = "wpBtnBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> BorderSubtle.copy(alpha = 0.4f)
+            isFocused -> Color.White
+            else -> containerColor
+        },
+        animationSpec = tween(140),
+        label = "wpBtnBorder"
+    )
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        color = bgColor,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(if (isFocused) 2.5.dp else 1.dp, borderColor),
+        modifier = modifier.scale(scale)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isFocused) Color.White else iconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = text,
+                color = if (isFocused) Color.White else if (enabled) textColor else TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun WebplayFocusOutlinedButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconTint: Color = Color.White,
+    textColor: Color = Color.White,
+    borderColorIdle: Color = BorderSubtle,
+    containerColorIdle: Color = BgGraphiteLight,
+    enabled: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused && enabled) 1.05f else 1f, tween(140), label = "wpOutBtnScale")
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> BgGraphite.copy(alpha = 0.5f)
+            isFocused -> AccentRed
+            else -> containerColorIdle
+        },
+        animationSpec = tween(140),
+        label = "wpOutBtnBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> BorderSubtle.copy(alpha = 0.4f)
+            isFocused -> Color.White
+            else -> borderColorIdle
+        },
+        animationSpec = tween(140),
+        label = "wpOutBtnBorder"
+    )
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        color = bgColor,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(if (isFocused) 2.5.dp else 1.dp, borderColor),
+        modifier = modifier.scale(scale)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isFocused) Color.White else iconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = text,
+                color = if (isFocused) Color.White else if (enabled) textColor else TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun WebplayFocusIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    idleBackground: Color = Color.Transparent
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.12f else 1f, tween(140), label = "wpIconBtnScale")
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) AccentRed else idleBackground,
+        animationSpec = tween(140),
+        label = "wpIconBtnBg"
+    )
+
+    IconButton(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(40.dp)
+            .scale(scale)
+            .background(bgColor, CircleShape)
+            .border(
+                width = if (isFocused) 2.5.dp else 0.dp,
+                color = if (isFocused) Color.White else Color.Transparent,
+                shape = CircleShape
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) Color.White else tint
+        )
     }
 }

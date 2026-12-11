@@ -16,6 +16,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -152,9 +153,11 @@ internal fun SmartSearchScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-            }
+            WebplayFocusIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Voltar",
+                onClick = onClose
+            )
             OutlinedTextField(
                 value = rawQuery,
                 onValueChange = viewModel::updateSearchQuery,
@@ -310,6 +313,7 @@ internal fun LiveChannelsScreen(
     servers: List<ServerEntity>,
     selectedServerId: Long?,
     favoriteKeys: Set<String>,
+    focusRequestNonce: Int = 0,
     onSelectServer: (Long?) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onPlayChannel: (MediaItemEntity) -> Unit,
@@ -334,6 +338,9 @@ internal fun LiveChannelsScreen(
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
+    val firstChannelFocusRequester = remember { FocusRequester() }
+    val guideButtonFocusRequester = remember { FocusRequester() }
+    var lastHandledFocusNonce by remember { mutableStateOf(0) }
 
     val channelCategories = remember(homeState.categories) {
         homeState.categories.distinctBy { it.category }
@@ -365,6 +372,18 @@ internal fun LiveChannelsScreen(
         loadPage(reset = true)
     }
 
+    LaunchedEffect(focusRequestNonce, isLoading, channels.size) {
+        if (isTvOrLargeScreen && focusRequestNonce > 0 && focusRequestNonce != lastHandledFocusNonce && !isLoading) {
+            delay(90L)
+            if (channels.isNotEmpty()) {
+                runCatching { firstChannelFocusRequester.requestFocus() }
+            } else {
+                runCatching { guideButtonFocusRequester.requestFocus() }
+            }
+            lastHandledFocusNonce = focusRequestNonce
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (isTvOrLargeScreen && channelCategories.isNotEmpty()) {
@@ -387,9 +406,12 @@ internal fun LiveChannelsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-                        }
+                        WebplayFocusIconButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Voltar",
+                            onClick = onBack
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Canais ao Vivo",
@@ -411,24 +433,28 @@ internal fun LiveChannelsScreen(
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (!isTvOrLargeScreen && channelCategories.isNotEmpty()) {
-                            IconButton(onClick = { showMobileCategoriesDrawer = true }) {
-                                Icon(Icons.Default.Menu, contentDescription = "Categorias", tint = Color.White)
-                            }
+                            WebplayFocusIconButton(
+                                icon = Icons.Default.Menu,
+                                contentDescription = "Categorias",
+                                onClick = { showMobileCategoriesDrawer = true }
+                            )
                         }
-                        OutlinedButton(
+                        WebplayFocusOutlinedButton(
+                            text = "Guia TV",
+                            icon = Icons.Default.CalendarMonth,
+                            iconTint = AccentRed,
+                            borderColorIdle = AccentRed.copy(alpha = 0.7f),
+                            containerColorIdle = BgGraphite,
                             onClick = onOpenGuide,
-                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.7f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = AccentRed, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Guia TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = "Buscar canal", tint = Color.White)
-                        }
+                            modifier = Modifier.focusRequester(guideButtonFocusRequester)
+                        )
+                        WebplayFocusIconButton(
+                            icon = Icons.Default.Search,
+                            contentDescription = "Buscar canal",
+                            onClick = onOpenSearch
+                        )
                     }
                 }
 
@@ -475,6 +501,7 @@ internal fun LiveChannelsScreen(
                                 epgInfo = epgNowNextMap[ch.compositeId],
                                 nowMs = epgClockMs,
                                 isFavorite = isFav,
+                                externalFocusRequester = if (idx == 0) firstChannelFocusRequester else null,
                                 onToggleFavorite = { onToggleFavorite(ch) },
                                 onClick = { onPlayChannel(ch) }
                             )
@@ -519,30 +546,42 @@ private fun LiveChannelRowCard(
     epgInfo: ChannelEpgNowNext?,
     nowMs: Long,
     isFavorite: Boolean,
+    externalFocusRequester: FocusRequester? = null,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val channelFocusRequester = remember { FocusRequester() }
+    val internalFocusRequester = remember { FocusRequester() }
+    val channelFocusRequester = externalFocusRequester ?: internalFocusRequester
     val favFocusRequester = remember { FocusRequester() }
     val channelInteraction = remember { MutableInteractionSource() }
     val isChannelFocused by channelInteraction.collectIsFocusedAsState()
     val favInteraction = remember { MutableInteractionSource() }
     val isFavFocused by favInteraction.collectIsFocusedAsState()
     val displayName = channel.logicalChannelName.ifBlank { channel.title }
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            isChannelFocused -> AccentRed.copy(alpha = 0.26f)
+            isFavFocused -> BgGraphiteLight
+            else -> BgGraphite
+        },
+        animationSpec = tween(140),
+        label = "chRowBg"
+    )
+    val rowBorderColor by animateColorAsState(
+        targetValue = if (isChannelFocused || isFavFocused) Color.White else BorderSubtle,
+        animationSpec = tween(140),
+        label = "chRowBorder"
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(BgGraphite)
+            .background(rowBg)
             .border(
-                width = if (isChannelFocused || isFavFocused) 2.dp else 1.dp,
-                color = when {
-                    isChannelFocused -> AccentRed
-                    isFavFocused -> Color.White
-                    else -> BorderSubtle
-                },
+                width = if (isChannelFocused || isFavFocused) 2.5.dp else 1.dp,
+                color = rowBorderColor,
                 shape = RoundedCornerShape(10.dp)
             )
             .padding(6.dp),
@@ -573,12 +612,6 @@ private fun LiveChannelRowCard(
                     }
                 }
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (isChannelFocused) AccentRed.copy(alpha = 0.22f) else Color.Transparent)
-                .border(
-                    width = if (isChannelFocused) 1.5.dp else 0.dp,
-                    color = if (isChannelFocused) Color.White else Color.Transparent,
-                    shape = RoundedCornerShape(8.dp)
-                )
                 .clickable(interactionSource = channelInteraction, indication = null, onClick = onClick)
                 .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -774,9 +807,12 @@ internal fun MyListScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-            }
+            WebplayFocusIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Voltar",
+                onClick = onBack
+            )
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = "Minha Lista (${favState.items.size})",
                 color = Color.White,
@@ -854,14 +890,36 @@ internal fun MyListScreen(
             ) {
                 items(favState.items, key = { it.contentGroupKey }) { fav ->
                     val context = LocalContext.current
+                    val favCardInteraction = remember { MutableInteractionSource() }
+                    val isFavCardFocused by favCardInteraction.collectIsFocusedAsState()
+                    val cardScale by animateFloatAsState(
+                        targetValue = if (isFavCardFocused) 1.06f else 1f,
+                        animationSpec = tween(140),
+                        label = "myListScale"
+                    )
+                    val cardBg by animateColorAsState(
+                        targetValue = if (isFavCardFocused) AccentRed.copy(alpha = 0.22f) else Color.Transparent,
+                        animationSpec = tween(140),
+                        label = "myListBg"
+                    )
+                    val cardBorder by animateColorAsState(
+                        targetValue = if (isFavCardFocused) Color.White else BorderSubtle,
+                        animationSpec = tween(140),
+                        label = "myListBorder"
+                    )
+
                     Column(
                         modifier = Modifier
-                            .clickable {
+                            .scale(cardScale)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cardBg)
+                            .clickable(interactionSource = favCardInteraction, indication = null) {
                                 scope.launch {
                                     val resolved = viewModel.resolveFavoriteToMediaItem(fav)
                                     if (resolved != null) onOpenItem(resolved)
                                 }
                             }
+                            .padding(3.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -869,7 +927,11 @@ internal fun MyListScreen(
                                 .height(178.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(BgGraphite)
-                                .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (isFavCardFocused) 3.dp else 1.dp,
+                                    color = cardBorder,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
                         ) {
                             if (!fav.posterUrl.isNullOrBlank()) {
                                 val perf = remember(context) { DevicePerformanceProfile.get(context) }
@@ -886,30 +948,27 @@ internal fun MyListScreen(
                             } else {
                                 MediaFallbackIcon(fav.type)
                             }
-                            IconButton(
+                            WebplayFocusIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Remover",
+                                tint = Color.White,
+                                idleBackground = Color.Black.copy(alpha = 0.65f),
                                 onClick = { viewModel.removeFavorite(fav.contentGroupKey) },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(4.dp)
                                     .size(30.dp)
-                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Remover",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            )
                         }
                         Spacer(Modifier.height(5.dp))
                         Text(
                             text = fav.title,
-                            color = Color.White,
+                            color = if (isFavCardFocused) Color.White else TextSecondary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (isFavCardFocused) FontWeight.ExtraBold else FontWeight.Medium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         )
                     }
                 }

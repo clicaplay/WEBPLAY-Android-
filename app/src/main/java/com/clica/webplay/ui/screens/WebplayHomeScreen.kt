@@ -16,6 +16,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -108,6 +109,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun StreamingHomeScreen(
     section: NavSection,
+    focusRequestNonce: Int = 0,
     servers: List<ServerEntity>,
     selectedServerId: Long?,
     selectedMediaType: MediaType?,
@@ -134,6 +136,11 @@ internal fun StreamingHomeScreen(
     onOpenCategoriesDrawer: (() -> Unit)? = null,
     onQuickPlay: (MediaItemEntity) -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val isTvOrLargeScreen = configuration.screenWidthDp >= 600
+    val heroPlayFocusRequester = remember { FocusRequester() }
+    val emptyServersFocusRequester = remember { FocusRequester() }
+    var lastHandledFocusNonce by remember { mutableStateOf(0) }
     val heroSeed = remember(section) { (System.currentTimeMillis() / 1000L).toInt() }
     val featuredItem = remember(section, recentItems, popularMovies, featuredSeries, heroSeed) {
         val candidates = when (section) {
@@ -155,6 +162,15 @@ internal fun StreamingHomeScreen(
         }
     }
 
+    LaunchedEffect(focusRequestNonce, featuredItem != null) {
+        if (isTvOrLargeScreen && focusRequestNonce > 0 && focusRequestNonce != lastHandledFocusNonce) {
+            delay(90L)
+            val target = if (featuredItem != null) heroPlayFocusRequester else emptyServersFocusRequester
+            runCatching { target.requestFocus() }
+            lastHandledFocusNonce = focusRequestNonce
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(BgDeepBlack),
         contentPadding = PaddingValues(bottom = 28.dp)
@@ -171,6 +187,7 @@ internal fun StreamingHomeScreen(
                     HeroBannerContent(
                         item = featuredItem,
                         isInMyList = isItemFavorited(featuredItem),
+                        playFocusRequester = heroPlayFocusRequester,
                         onPlay = { onQuickPlay(featuredItem) },
                         onToggleMyList = { onToggleFavorite(featuredItem) },
                         onInfo = { onOpenInfo(featuredItem) }
@@ -212,15 +229,12 @@ internal fun StreamingHomeScreen(
                                 fontSize = 13.sp
                             )
                             Spacer(Modifier.height(16.dp))
-                            Button(
+                            WebplayFocusButton(
+                                text = "Gerenciar Servidores",
+                                icon = Icons.Default.Dns,
                                 onClick = onOpenServers,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Icon(Icons.Default.Dns, contentDescription = null, tint = Color.White)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Gerenciar Servidores", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
+                                modifier = Modifier.focusRequester(emptyServersFocusRequester)
+                            )
                         }
                     }
                 }
@@ -413,6 +427,7 @@ internal fun StreamingHomeScreen(
 private fun HeroBannerContent(
     item: MediaItemEntity,
     isInMyList: Boolean,
+    playFocusRequester: FocusRequester? = null,
     onPlay: () -> Unit,
     onToggleMyList: () -> Unit,
     onInfo: () -> Unit
@@ -518,7 +533,9 @@ private fun HeroBannerContent(
                     border = if (isPlayFocused) BorderStroke(3.dp, Color.White) else null,
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    modifier = Modifier.scale(playScale)
+                    modifier = Modifier
+                        .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier)
+                        .scale(playScale)
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -631,14 +648,22 @@ private fun TopTenPosterCard(
     val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(150), label = "top10Scale")
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, animationSpec = tween(140), label = "top10Scale")
+    val cardHalo by animateColorAsState(
+        targetValue = if (isFocused) AccentRed.copy(alpha = 0.18f) else Color.Transparent,
+        animationSpec = tween(140),
+        label = "top10Halo"
+    )
 
     Box(
         modifier = Modifier
             .width(156.dp)
             .height(186.dp)
             .scale(scale)
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardHalo)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(end = 3.dp)
     ) {
         Text(
             text = "$rank",
@@ -731,14 +756,13 @@ private fun CategoryPreviewRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onSeeAll) {
-                Text(
-                    text = "Ver tudo ($totalCount)",
-                    color = AccentRed,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            WebplayFocusOutlinedButton(
+                text = "Ver tudo ($totalCount)",
+                textColor = AccentRed,
+                borderColorIdle = AccentRed.copy(alpha = 0.45f),
+                containerColorIdle = BgGraphite,
+                onClick = onSeeAll
+            )
         }
         Spacer(Modifier.height(6.dp))
         LazyRow(
@@ -784,12 +808,17 @@ private fun ContinueWatchingCard(
         }
     }
 
+    val cwBg by animateColorAsState(
+        targetValue = if (isFocused) AccentRed.copy(alpha = 0.22f) else BgGraphite,
+        animationSpec = tween(140),
+        label = "cwBg"
+    )
     Column(
         modifier = Modifier
             .width(220.dp)
             .scale(scale)
             .clip(RoundedCornerShape(10.dp))
-            .background(BgGraphite)
+            .background(cwBg)
             .border(
                 width = if (isFocused) 3.dp else 1.dp,
                 color = if (isFocused) Color.White else BorderSubtle,
@@ -887,32 +916,23 @@ private fun ContinueWatchingCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(
-                onClick = onRestart,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-            ) {
-                Text(
-                    text = "Reiniciar",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            IconButton(
+            WebplayFocusOutlinedButton(
+                text = "Reiniciar",
+                textColor = TextSecondary,
+                containerColorIdle = BgGraphiteLight,
+                onClick = onRestart
+            )
+            WebplayFocusIconButton(
+                icon = Icons.Default.Close,
+                contentDescription = "Remover",
+                tint = TextSecondary,
                 onClick = onRemove,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Remover",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
+                modifier = Modifier.size(32.dp)
+            )
         }
     }
 }
@@ -953,9 +973,11 @@ internal fun CategoryFullGridScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
-            }
+            WebplayFocusIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Voltar",
+                onClick = onBack
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = pageState.categoryName,
