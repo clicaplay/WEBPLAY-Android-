@@ -210,10 +210,19 @@ class WebplayMainViewModel(
         }
     }
 
+    private data class SectionSnapshot(
+        val totalCount: Int,
+        val categories: List<CategoryCountItem>,
+        val recent: List<MediaItemEntity>,
+        val movies: List<MediaItemEntity>,
+        val series: List<MediaItemEntity>
+    )
+
     @Volatile private var cachedHomeCacheKey: Pair<Long?, Boolean>? = null
     @Volatile private var cachedHomeRecent: List<MediaItemEntity> = emptyList()
     @Volatile private var cachedHomeMovies: List<MediaItemEntity> = emptyList()
     @Volatile private var cachedHomeSeries: List<MediaItemEntity> = emptyList()
+    private val sectionSnapshotCache = java.util.concurrent.ConcurrentHashMap<String, SectionSnapshot>()
 
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
@@ -244,6 +253,9 @@ class WebplayMainViewModel(
         } else {
             repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
         }
+        val snapKey = "${params.serverId}_${params.mediaType?.name}_$effectiveHideAdult"
+        val prevSnap = sectionSnapshotCache[snapKey]
+
         combine(
             repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, effectiveHideAdult),
             repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, effectiveHideAdult),
@@ -263,6 +275,15 @@ class WebplayMainViewModel(
                     cachedHomeSeries = series
                 }
             }
+            if (categories.isNotEmpty() || recent.isNotEmpty() || movies.isNotEmpty() || series.isNotEmpty()) {
+                sectionSnapshotCache[snapKey] = SectionSnapshot(
+                    totalCount = totalCount,
+                    categories = categories,
+                    recent = recent,
+                    movies = movies,
+                    series = series
+                )
+            }
             WebplayUiState(
                 servers = params.servers,
                 selectedServerId = params.serverId,
@@ -273,6 +294,25 @@ class WebplayMainViewModel(
                 popularMovies = movies,
                 featuredSeries = series
             )
+        }.let { flow ->
+            if (prevSnap != null) {
+                flow.onStart {
+                    emit(
+                        WebplayUiState(
+                            servers = uiState.value.servers,
+                            selectedServerId = params.serverId,
+                            selectedMediaType = params.mediaType,
+                            totalCatalogCount = prevSnap.totalCount,
+                            categories = prevSnap.categories,
+                            recentItems = prevSnap.recent,
+                            popularMovies = prevSnap.movies,
+                            featuredSeries = prevSnap.series
+                        )
+                    )
+                }
+            } else {
+                flow
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WebplayUiState())
 
