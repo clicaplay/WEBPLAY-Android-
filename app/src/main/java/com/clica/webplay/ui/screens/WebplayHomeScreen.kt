@@ -91,6 +91,7 @@ import com.clica.webplay.data.util.ContentClassifier
 import com.clica.webplay.data.util.DevicePerformanceProfile
 import com.clica.webplay.data.util.PlaybackErrorCategory
 import com.clica.webplay.data.util.WebplayPerfMonitor
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
@@ -497,11 +498,15 @@ private fun HeroBannerContent(
     Box(modifier = Modifier.fillMaxSize()) {
         if (!item.posterUrl.isNullOrBlank()) {
             val perf = remember(context) { DevicePerformanceProfile.get(context) }
+            val cacheKey = remember(item.posterUrl) { MemoryCache.Key(item.posterUrl!!) }
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(item.posterUrl)
                     .size(perf.bannerWidthPx, perf.bannerHeightPx)
-                    .crossfade(perf.enableCrossfade)
+                    .placeholderMemoryCacheKey(cacheKey)
+                    .memoryCacheKey(cacheKey)
+                    .diskCacheKey(cacheKey.key)
+                    .crossfade(false)
                     .build(),
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
