@@ -147,17 +147,31 @@ internal fun StreamingHomeScreen(
     fun isAdultMedia(item: MediaItemEntity): Boolean =
         item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
 
-    val isDataAlignedWithSection = when (section) {
-        NavSection.MOVIES -> selectedMediaType == MediaType.MOVIE
-        NavSection.SERIES -> selectedMediaType == MediaType.SERIES
-        NavSection.HOME -> selectedMediaType == null
-        else -> true
+    val expectedTypeForSection = when (section) {
+        NavSection.MOVIES -> MediaType.MOVIE
+        NavSection.SERIES -> MediaType.SERIES
+        else -> null
     }
-
-    val alignedRecent = if (isDataAlignedWithSection) recentItems else emptyList()
-    val alignedMovies = if (isDataAlignedWithSection) popularMovies else emptyList()
-    val alignedSeries = if (isDataAlignedWithSection) featuredSeries else emptyList()
-    val alignedCategories = if (isDataAlignedWithSection) categories else emptyList()
+    val alignedRecent = remember(recentItems, section, selectedMediaType, expectedTypeForSection) {
+        when (section) {
+            NavSection.HOME -> if (selectedMediaType == null) recentItems else emptyList()
+            NavSection.MOVIES, NavSection.SERIES -> {
+                if (selectedMediaType == expectedTypeForSection) {
+                    recentItems.filter { it.type == expectedTypeForSection }
+                } else {
+                    emptyList()
+                }
+            }
+            else -> recentItems
+        }
+    }
+    val alignedMovies = remember(popularMovies) {
+        popularMovies.filter { it.type == MediaType.MOVIE }
+    }
+    val alignedSeries = remember(featuredSeries) {
+        featuredSeries.filter { it.type == MediaType.SERIES }
+    }
+    val alignedCategories = categories
 
     val safeRecentItems = remember(alignedRecent, effectiveHideAdult) {
         if (effectiveHideAdult) alignedRecent.filterNot(::isAdultMedia) else alignedRecent
