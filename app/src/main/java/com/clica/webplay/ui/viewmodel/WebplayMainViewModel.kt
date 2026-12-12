@@ -278,10 +278,10 @@ class WebplayMainViewModel(
 
     val continueWatchingItems: StateFlow<List<ContinueWatchingUiModel>> = combine(
         repository.watchHistoryDao.observeContinueWatching(profileId = "default", limit = 25),
-        uiState,
+        repository.serverDao.observeAllServers(),
         parentalState
-    ) { entries, homeState, pState ->
-        val activeServerIds = homeState.servers.filter { it.isActive }.map { it.id }.toSet()
+    ) { entries, allServers, pState ->
+        val activeServerIds = allServers.filter { it.isActive }.map { it.id }.toSet()
         entries.mapNotNull { hist ->
             if (hist.isCompleted || hist.positionMs <= 0L) return@mapNotNull null
             if (hist.lastPlayedServerId !in activeServerIds) return@mapNotNull null
