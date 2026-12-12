@@ -152,26 +152,26 @@ internal fun StreamingHomeScreen(
         NavSection.SERIES -> MediaType.SERIES
         else -> null
     }
-    val alignedRecent = remember(recentItems, section, selectedMediaType, expectedTypeForSection) {
-        when (section) {
-            NavSection.HOME -> if (selectedMediaType == null) recentItems else emptyList()
-            NavSection.MOVIES, NavSection.SERIES -> {
-                if (selectedMediaType == expectedTypeForSection) {
-                    recentItems.filter { it.type == expectedTypeForSection }
-                } else {
-                    emptyList()
-                }
-            }
-            else -> recentItems
-        }
+    val isSyncedForSection = when (section) {
+        NavSection.HOME -> selectedMediaType == null
+        NavSection.MOVIES -> selectedMediaType == MediaType.MOVIE
+        NavSection.SERIES -> selectedMediaType == MediaType.SERIES
+        else -> true
     }
-    val alignedMovies = remember(popularMovies) {
-        popularMovies.filter { it.type == MediaType.MOVIE }
+    val alignedRecent = remember(recentItems, section, isSyncedForSection, expectedTypeForSection) {
+        if (!isSyncedForSection) emptyList()
+        else if (expectedTypeForSection != null) recentItems.filter { it.type == expectedTypeForSection }
+        else recentItems
     }
-    val alignedSeries = remember(featuredSeries) {
-        featuredSeries.filter { it.type == MediaType.SERIES }
+    val alignedMovies = remember(popularMovies, isSyncedForSection) {
+        if (!isSyncedForSection) emptyList()
+        else popularMovies.filter { it.type == MediaType.MOVIE }
     }
-    val alignedCategories = categories
+    val alignedSeries = remember(featuredSeries, isSyncedForSection) {
+        if (!isSyncedForSection) emptyList()
+        else featuredSeries.filter { it.type == MediaType.SERIES }
+    }
+    val alignedCategories = if (isSyncedForSection) categories else emptyList()
 
     val safeRecentItems = remember(alignedRecent, effectiveHideAdult) {
         if (effectiveHideAdult) alignedRecent.filterNot(::isAdultMedia) else alignedRecent

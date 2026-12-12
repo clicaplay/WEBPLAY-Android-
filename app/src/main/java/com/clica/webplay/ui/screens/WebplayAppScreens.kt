@@ -542,7 +542,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 else -> state.selectedMediaType
             }
             val isSectionDataSynced = !isCatalogSection || state.selectedMediaType == expectedSectionMediaType
-            val sectionCategories = state.categories
+            val sectionCategories = if (isSectionDataSynced) state.categories else emptyList()
             val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay
             val sidebarDestaquesFocusRequester = remember { FocusRequester() }
 
