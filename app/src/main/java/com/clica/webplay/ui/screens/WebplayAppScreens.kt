@@ -123,6 +123,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     var currentSection by remember { mutableStateOf(NavSection.HOME) }
     var sectionFocusNonce by remember { mutableStateOf(0) }
+    var homeTabFocusNonce by remember { mutableStateOf(0) }
+    val homeNavFocusRequester = remember { FocusRequester() }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var activeCategoryName by remember { mutableStateOf<String?>(null) }
@@ -160,10 +162,16 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             selectedItem != null -> selectedItem = null
             showMobileCategoriesDrawer -> showMobileCategoriesDrawer = false
             showSearchOverlay -> showSearchOverlay = false
-            activeCategoryName != null -> activeCategoryName = null
+            activeCategoryName != null -> {
+                activeCategoryName = null
+                if (isTvOrLargeScreen && currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)) {
+                    sectionFocusNonce++
+                }
+            }
             currentSection != NavSection.HOME -> {
                 currentSection = NavSection.HOME
                 viewModel.selectMediaTypeFilter(null)
+                homeTabFocusNonce++
             }
             else -> showExitDialog = true
         }
@@ -337,6 +345,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onBack = {
                                         currentSection = NavSection.HOME
                                         viewModel.selectMediaTypeFilter(null)
+                                        homeTabFocusNonce++
                                     }
                                 )
                             }
@@ -411,6 +420,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onBack = {
                                         currentSection = NavSection.HOME
                                         viewModel.selectMediaTypeFilter(null)
+                                        homeTabFocusNonce++
                                     }
                                 )
                             }
@@ -421,6 +431,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onBack = {
                                         currentSection = NavSection.HOME
                                         viewModel.selectMediaTypeFilter(null)
+                                        homeTabFocusNonce++
                                     }
                                 )
                             }
@@ -443,6 +454,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     onBack = {
                                         currentSection = NavSection.HOME
                                         viewModel.selectMediaTypeFilter(null)
+                                        homeTabFocusNonce++
                                     }
                                 )
                             }
@@ -574,6 +586,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         WebplayBottomBar(
                             currentSection = currentSection,
                             isLargeScreen = isTvOrLargeScreen,
+                            homeNavFocusRequester = homeNavFocusRequester,
+                            homeTabFocusNonce = homeTabFocusNonce,
                             onSelectSection = { navigateToSection(it) },
                             onOpenSearch = { showSearchOverlay = true }
                         )
@@ -1646,9 +1660,24 @@ private fun TvRailActionButton(
 private fun WebplayBottomBar(
     currentSection: NavSection,
     isLargeScreen: Boolean,
+    homeNavFocusRequester: FocusRequester,
+    homeTabFocusNonce: Int,
     onSelectSection: (NavSection) -> Unit,
     onOpenSearch: () -> Unit
 ) {
+    var lastHandledHomeFocusNonce by remember { mutableStateOf(0) }
+
+    LaunchedEffect(homeTabFocusNonce, currentSection) {
+        if (homeTabFocusNonce > 0 &&
+            homeTabFocusNonce != lastHandledHomeFocusNonce &&
+            currentSection == NavSection.HOME
+        ) {
+            delay(100L)
+            runCatching { homeNavFocusRequester.requestFocus() }
+            lastHandledHomeFocusNonce = homeTabFocusNonce
+        }
+    }
+
     val visibleSections = remember(isLargeScreen) {
         if (isLargeScreen) {
             NavSection.entries
@@ -1693,6 +1722,13 @@ private fun WebplayBottomBar(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 3.dp)
+                        .then(
+                            if (sec == NavSection.HOME) {
+                                Modifier.focusRequester(homeNavFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .scale(scale)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
