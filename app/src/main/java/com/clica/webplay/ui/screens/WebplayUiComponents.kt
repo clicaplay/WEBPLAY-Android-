@@ -528,8 +528,10 @@ internal fun LeftCategorySidebar(
 
     LaunchedEffect(focusRequestNonce) {
         if (focusRequestNonce > 0 && destaquesFocusRequester != null) {
-            runCatching { listState.scrollToItem(0) }
-            delay(90L)
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                runCatching { listState.scrollToItem(0) }
+            }
+            withFrameNanos { }
             runCatching { destaquesFocusRequester.requestFocus() }
         }
     }

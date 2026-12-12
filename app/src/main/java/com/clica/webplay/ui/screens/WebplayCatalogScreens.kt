@@ -373,29 +373,19 @@ internal fun LiveChannelsScreen(
         loadPage(reset = true)
     }
 
-    LaunchedEffect(focusRequestNonce, homeState.selectedMediaType, channelCategories.isNotEmpty(), isLoading) {
+    LaunchedEffect(focusRequestNonce) {
         if (isTvOrLargeScreen &&
             focusRequestNonce > 0 &&
-            focusRequestNonce != lastHandledFocusNonce &&
-            homeState.selectedMediaType == MediaType.LIVE_CHANNEL &&
-            !isLoading
+            focusRequestNonce != lastHandledFocusNonce
         ) {
             selectedCategory = null
-            delay(100L)
-            if (channelCategories.isNotEmpty()) {
-                runCatching { destaquesFocusRequester.requestFocus() }
-            } else if (channels.isNotEmpty()) {
-                runCatching { firstChannelFocusRequester.requestFocus() }
-            } else {
-                runCatching { guideButtonFocusRequester.requestFocus() }
-            }
             lastHandledFocusNonce = focusRequestNonce
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(BgDeepBlack)) {
         Row(modifier = Modifier.fillMaxSize()) {
-            if (isTvOrLargeScreen && channelCategories.isNotEmpty()) {
+            if (isTvOrLargeScreen) {
                 LeftCategorySidebar(
                     sectionTitle = "CATEGORIAS • CANAIS",
                     categories = channelCategories,
@@ -403,6 +393,7 @@ internal fun LiveChannelsScreen(
                     onSelectAll = { selectedCategory = null },
                     onSelectCategory = { cat -> selectedCategory = cat },
                     destaquesFocusRequester = destaquesFocusRequester,
+                    focusRequestNonce = focusRequestNonce,
                     modifier = Modifier.width(214.dp)
                 )
             }
