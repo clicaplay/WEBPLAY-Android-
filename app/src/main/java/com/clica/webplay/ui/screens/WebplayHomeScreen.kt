@@ -219,13 +219,14 @@ internal fun StreamingHomeScreen(
             }
             Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 val hasAnyActiveServer = remember(servers) { servers.any { it.isActive } }
+                val bannerContext = LocalContext.current
                 LaunchedEffect(featuredItem?.posterUrl) {
                     val url = featuredItem?.posterUrl
                     if (!url.isNullOrBlank()) {
-                        val perf = DevicePerformanceProfile.get(context)
-                        val loader = coil.Coil.imageLoader(context)
+                        val perf = DevicePerformanceProfile.get(bannerContext)
+                        val loader = coil.Coil.imageLoader(bannerContext)
                         loader.enqueue(
-                            ImageRequest.Builder(context)
+                            ImageRequest.Builder(bannerContext)
                                 .data(url)
                                 .size(perf.bannerWidthPx, perf.bannerHeightPx)
                                 .build()
