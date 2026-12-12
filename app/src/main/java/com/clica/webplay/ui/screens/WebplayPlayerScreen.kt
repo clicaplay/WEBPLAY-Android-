@@ -145,10 +145,9 @@ private fun categorizePlaybackException(error: PlaybackException): PlaybackError
     val msg = error.message.orEmpty().lowercase(Locale.getDefault())
     return when {
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_READ_TIMEOUT -> PlaybackErrorCategory.TIMEOUT
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackErrorCategory.TIMEOUT
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
-            if ("401" in msg || "403" in msg) PlaybackErrorCategory.HTTP_AUTH else PlaybackErrorCategory.HTTP_ERROR
+            if ("401" in msg || "403" in msg) PlaybackErrorCategory.HTTP_AUTH else PlaybackErrorCategory.UNKNOWN
         }
         error.errorCode in setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
