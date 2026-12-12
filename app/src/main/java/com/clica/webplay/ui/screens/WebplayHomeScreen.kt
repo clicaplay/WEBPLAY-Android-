@@ -162,8 +162,9 @@ internal fun StreamingHomeScreen(
         if (effectiveHideAdult) categories.filterNot { ContentClassifier.isAdultContent(it.category, it.category) } else categories
     }
 
-    val heroSeed = remember(section) { (System.currentTimeMillis() / 1000L).toInt() }
-    val featuredItem = remember(section, safeRecentItems, safePopularMovies, safeFeaturedSeries, heroSeed) {
+    val sessionHeroCache = remember { mutableStateMapOf<NavSection, MediaItemEntity>() }
+    val baseHeroSeed = remember { (System.currentTimeMillis() / 1000L).toInt() }
+    val candidateFeatured = remember(section, safeRecentItems, safePopularMovies, safeFeaturedSeries, baseHeroSeed) {
         val candidates = when (section) {
             NavSection.SERIES -> {
                 safeFeaturedSeries.filter { !it.posterUrl.isNullOrBlank() }
@@ -177,11 +178,24 @@ internal fun StreamingHomeScreen(
         }
         if (candidates.isNotEmpty()) {
             val pool = candidates.take(10)
-            pool[kotlin.math.abs(heroSeed) % pool.size]
+            pool[kotlin.math.abs(baseHeroSeed + section.ordinal) % pool.size]
         } else {
             safePopularMovies.firstOrNull() ?: safeRecentItems.firstOrNull()
         }
     }
+    LaunchedEffect(section, candidateFeatured?.compositeId) {
+        val chosen = candidateFeatured
+        if (chosen != null) {
+            val existing = sessionHeroCache[section]
+            if (existing == null || safeRecentItems.none { it.compositeId == existing.compositeId } &&
+                safePopularMovies.none { it.compositeId == existing.compositeId } &&
+                safeFeaturedSeries.none { it.compositeId == existing.compositeId }
+            ) {
+                sessionHeroCache[section] = chosen
+            }
+        }
+    }
+    val featuredItem = sessionHeroCache[section] ?: candidateFeatured
 
     LaunchedEffect(focusRequestNonce, featuredItem != null) {
         if (isTvOrLargeScreen && focusRequestNonce > 0 && focusRequestNonce != lastHandledFocusNonce) {
@@ -205,6 +219,19 @@ internal fun StreamingHomeScreen(
             }
             Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
                 val hasAnyActiveServer = remember(servers) { servers.any { it.isActive } }
+                LaunchedEffect(featuredItem?.posterUrl) {
+                    val url = featuredItem?.posterUrl
+                    if (!url.isNullOrBlank()) {
+                        val perf = DevicePerformanceProfile.get(context)
+                        val loader = coil.Coil.imageLoader(context)
+                        loader.enqueue(
+                            ImageRequest.Builder(context)
+                                .data(url)
+                                .size(perf.bannerWidthPx, perf.bannerHeightPx)
+                                .build()
+                        )
+                    }
+                }
                 if (featuredItem != null) {
                     HeroBannerContent(
                         item = featuredItem,
