@@ -204,6 +204,7 @@ internal fun StreamingHomeScreen(
                 else -> 360.dp
             }
             Box(modifier = Modifier.fillMaxWidth().height(heroHeight)) {
+                val hasAnyActiveServer = remember(servers) { servers.any { it.isActive } }
                 if (featuredItem != null) {
                     HeroBannerContent(
                         item = featuredItem,
@@ -212,6 +213,16 @@ internal fun StreamingHomeScreen(
                         onPlay = { onQuickPlay(featuredItem) },
                         onToggleMyList = { onToggleFavorite(featuredItem) },
                         onInfo = { onOpenInfo(featuredItem) }
+                    )
+                } else if (hasAnyActiveServer) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(BgGraphite, BgDeepBlack)
+                                )
+                            )
                     )
                 } else {
                     Box(
