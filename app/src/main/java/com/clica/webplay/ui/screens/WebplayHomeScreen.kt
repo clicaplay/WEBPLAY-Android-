@@ -147,20 +147,32 @@ internal fun StreamingHomeScreen(
     fun isAdultMedia(item: MediaItemEntity): Boolean =
         item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
 
-    val safeRecentItems = remember(recentItems, effectiveHideAdult) {
-        if (effectiveHideAdult) recentItems.filterNot(::isAdultMedia) else recentItems
+    val isDataAlignedWithSection = when (section) {
+        NavSection.MOVIES -> selectedMediaType == MediaType.MOVIE
+        NavSection.SERIES -> selectedMediaType == MediaType.SERIES
+        NavSection.HOME -> selectedMediaType == null
+        else -> true
     }
-    val safePopularMovies = remember(popularMovies, effectiveHideAdult) {
-        if (effectiveHideAdult) popularMovies.filterNot(::isAdultMedia) else popularMovies
+
+    val alignedRecent = if (isDataAlignedWithSection) recentItems else emptyList()
+    val alignedMovies = if (isDataAlignedWithSection) popularMovies else emptyList()
+    val alignedSeries = if (isDataAlignedWithSection) featuredSeries else emptyList()
+    val alignedCategories = if (isDataAlignedWithSection) categories else emptyList()
+
+    val safeRecentItems = remember(alignedRecent, effectiveHideAdult) {
+        if (effectiveHideAdult) alignedRecent.filterNot(::isAdultMedia) else alignedRecent
     }
-    val safeFeaturedSeries = remember(featuredSeries, effectiveHideAdult) {
-        if (effectiveHideAdult) featuredSeries.filterNot(::isAdultMedia) else featuredSeries
+    val safePopularMovies = remember(alignedMovies, effectiveHideAdult) {
+        if (effectiveHideAdult) alignedMovies.filterNot(::isAdultMedia) else alignedMovies
+    }
+    val safeFeaturedSeries = remember(alignedSeries, effectiveHideAdult) {
+        if (effectiveHideAdult) alignedSeries.filterNot(::isAdultMedia) else alignedSeries
     }
     val safeContinueWatching = remember(continueWatchingItems, effectiveHideAdult) {
         if (effectiveHideAdult) continueWatchingItems.filterNot { isAdultMedia(it.mediaItem) } else continueWatchingItems
     }
-    val safeCategories = remember(categories, effectiveHideAdult) {
-        if (effectiveHideAdult) categories.filterNot { ContentClassifier.isAdultContent(it.category, it.category) } else categories
+    val safeCategories = remember(alignedCategories, effectiveHideAdult) {
+        if (effectiveHideAdult) alignedCategories.filterNot { ContentClassifier.isAdultContent(it.category, it.category) } else alignedCategories
     }
 
     val sessionHeroCache = remember { mutableStateMapOf<NavSection, MediaItemEntity>() }

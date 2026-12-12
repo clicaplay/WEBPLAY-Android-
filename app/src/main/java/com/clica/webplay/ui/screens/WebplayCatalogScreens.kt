@@ -369,8 +369,17 @@ internal fun LiveChannelsScreen(
         viewModel.loadEpgForChannels(page)
     }
 
-    LaunchedEffect(selectedServerId, selectedCategory, homeState.totalCatalogCount) {
+    var hasLoadedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedServerId, selectedCategory) {
+        channels = emptyList()
+        hasMore = true
         loadPage(reset = true)
+        hasLoadedOnce = true
+    }
+    LaunchedEffect(homeState.totalCatalogCount) {
+        if (hasLoadedOnce && channels.isEmpty() && homeState.totalCatalogCount > 0) {
+            loadPage(reset = true)
+        }
     }
 
     LaunchedEffect(focusRequestNonce) {

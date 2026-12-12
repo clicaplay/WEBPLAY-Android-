@@ -534,6 +534,15 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             }
 
             val isCatalogSection = currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)
+            val expectedSectionMediaType = when (currentSection) {
+                NavSection.MOVIES -> MediaType.MOVIE
+                NavSection.SERIES -> MediaType.SERIES
+                NavSection.CHANNELS, NavSection.GUIDE -> MediaType.LIVE_CHANNEL
+                NavSection.HOME -> null
+                else -> state.selectedMediaType
+            }
+            val isSectionDataSynced = !isCatalogSection || state.selectedMediaType == expectedSectionMediaType
+            val sectionCategories = if (isSectionDataSynced) state.categories else emptyList()
             val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay
             val sidebarDestaquesFocusRequester = remember { FocusRequester() }
 
@@ -585,7 +594,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         if (showFixedCategorySidebar) {
                             LeftCategorySidebar(
                                 sectionTitle = categorySidebarTitle,
-                                categories = state.categories,
+                                categories = sectionCategories,
                                 activeCategoryName = activeCategoryName,
                                 onSelectAll = { activeCategoryName = null },
                                 onSelectCategory = { catName ->
@@ -601,7 +610,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                     }
 
                     // Gaveta lateral esquerda recolhível para Categorias em celulares (modo retrato)
-                    if (!isTvOrLargeScreen && showMobileCategoriesDrawer && isCatalogSection && state.categories.isNotEmpty()) {
+                    if (!isTvOrLargeScreen && showMobileCategoriesDrawer && isCatalogSection && sectionCategories.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -610,7 +619,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         ) {
                             LeftCategorySidebar(
                                 sectionTitle = categorySidebarTitle,
-                                categories = state.categories,
+                                categories = sectionCategories,
                                 activeCategoryName = activeCategoryName,
                                 onSelectAll = {
                                     activeCategoryName = null
