@@ -210,6 +210,11 @@ class WebplayMainViewModel(
         }
     }
 
+    @Volatile private var cachedHomeCacheKey: Pair<Long?, Boolean>? = null
+    @Volatile private var cachedHomeRecent: List<MediaItemEntity> = emptyList()
+    @Volatile private var cachedHomeMovies: List<MediaItemEntity> = emptyList()
+    @Volatile private var cachedHomeSeries: List<MediaItemEntity> = emptyList()
+
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
         _selectedServerId,
@@ -221,18 +226,21 @@ class WebplayMainViewModel(
         // Na aba Início (mediaType == null), conteúdos adultos permanecem sempre ocultos mesmo com PIN desbloqueado
         val effectiveHideAdult = params.hideAdult || params.mediaType == null
         val isLiveOnly = params.mediaType == MediaType.LIVE_CHANNEL
+        val cacheKey = params.serverId to effectiveHideAdult
+        val hasValidCache = cachedHomeCacheKey == cacheKey
+
         val recentFlow = if (isLiveOnly) {
-            flowOf(emptyList())
+            flowOf(if (hasValidCache) cachedHomeRecent else emptyList())
         } else {
             repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, effectiveHideAdult)
         }
         val moviesFlow = if (isLiveOnly || params.mediaType == MediaType.SERIES) {
-            flowOf(emptyList())
+            flowOf(if (hasValidCache) cachedHomeMovies else emptyList())
         } else {
             repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, effectiveHideAdult)
         }
         val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
-            flowOf(emptyList())
+            flowOf(if (hasValidCache) cachedHomeSeries else emptyList())
         } else {
             repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
         }
@@ -243,6 +251,18 @@ class WebplayMainViewModel(
             moviesFlow,
             seriesFlow
         ) { totalCount, categories, recent, movies, series ->
+            if (!isLiveOnly) {
+                cachedHomeCacheKey = cacheKey
+                if (params.mediaType == null) {
+                    cachedHomeRecent = recent
+                }
+                if (params.mediaType != MediaType.SERIES) {
+                    cachedHomeMovies = movies
+                }
+                if (params.mediaType != MediaType.MOVIE) {
+                    cachedHomeSeries = series
+                }
+            }
             WebplayUiState(
                 servers = params.servers,
                 selectedServerId = params.serverId,
