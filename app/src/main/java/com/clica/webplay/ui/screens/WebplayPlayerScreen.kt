@@ -1,70 +1,88 @@
 package com.clica.webplay.ui.screens
 
 import android.app.Activity
-import android.net.Uri
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
-import android.text.format.DateUtils
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,30 +98,66 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import com.clica.webplay.WebplayRemoteKeyDispatcher
+import com.clica.webplay.data.local.ContentSourceUiModel
+import com.clica.webplay.data.local.MediaItemEntity
+import com.clica.webplay.data.local.MediaType
+import com.clica.webplay.data.local.ServerEntity
+import com.clica.webplay.data.repository.ChannelEpgNowNext
+import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.util.DevicePerformanceProfile
 import com.clica.webplay.data.util.PlaybackErrorCategory
 import com.clica.webplay.data.util.WebplayPerfMonitor
-import coil.request.ImageRequest
-import com.clica.webplay.WebplayRemoteKeyDispatcher
-import com.clica.webplay.data.local.*
-import com.clica.webplay.data.remote.SeriesEpisodeItem
-import com.clica.webplay.data.remote.SyncMediaPhase
-import com.clica.webplay.data.repository.ChannelEpgNowNext
-import com.clica.webplay.data.repository.EpgRepository
-import com.clica.webplay.data.repository.GlobalSyncBannerState
-import com.clica.webplay.data.repository.SyncProgressState
-import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
+import java.util.Locale
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
+private fun formatPlayerTimeMs(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
+    }
+}
 
+private fun toggleLiveStreamFormatPreservingQuery(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+    val path = parsed.encodedPath ?: return null
+    val swappedPath = when {
+        path.endsWith(".m3u8", ignoreCase = true) -> path.dropLast(5) + ".ts"
+        path.endsWith(".ts", ignoreCase = true) -> path.dropLast(3) + ".m3u8"
+        else -> return null
+    }
+    return parsed.buildUpon().encodedPath(swappedPath).build().toString()
+}
+
+private fun categorizePlaybackException(error: PlaybackException): PlaybackErrorCategory {
+    val msg = error.message.orEmpty().lowercase(Locale.getDefault())
+    return when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_READ_TIMEOUT -> PlaybackErrorCategory.TIMEOUT
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+            if ("401" in msg || "403" in msg) PlaybackErrorCategory.HTTP_AUTH else PlaybackErrorCategory.HTTP_ERROR
+        }
+        error.errorCode in setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+        ) -> PlaybackErrorCategory.CODEC
+        else -> PlaybackErrorCategory.UNKNOWN
+    }
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -152,7 +206,7 @@ internal fun WebplayPlayerScreen(
     var showEpgOverlay by remember { mutableStateOf(false) }
     var dismissedNextEpisodePrompt by remember(currentSource.streamUrl) { mutableStateOf(false) }
     var liveEpgInfo by remember(mediaItem.compositeId) { mutableStateOf<ChannelEpgNowNext?>(null) }
-    var liveEpgNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var liveEpgNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(mediaItem.compositeId, isLiveChannel) {
         if (isLiveChannel) {
@@ -163,22 +217,34 @@ internal fun WebplayPlayerScreen(
             }
         }
     }
-    var currentPositionMs by remember { mutableStateOf(startPositionMs) }
-    var lastPositionMs by remember { mutableStateOf(startPositionMs) }
-    var durationMs by remember { mutableStateOf(0L) }
+
+    var currentPositionMs by remember(mediaItem.compositeId, currentSource.streamUrl) {
+        mutableLongStateOf(startPositionMs)
+    }
+    var lastPositionMs by remember(mediaItem.compositeId, currentSource.streamUrl) {
+        mutableLongStateOf(startPositionMs)
+    }
+    var durationMs by remember(mediaItem.compositeId, currentSource.streamUrl) {
+        mutableLongStateOf(0L)
+    }
+    var isScrubbingTimeline by remember(mediaItem.compositeId, currentSource.streamUrl) {
+        mutableStateOf(false)
+    }
+    var scrubTargetPositionMs by remember(mediaItem.compositeId, currentSource.streamUrl) {
+        mutableLongStateOf(startPositionMs)
+    }
     var hasAppliedInitialSeek by remember(mediaItem.compositeId, currentSource.streamUrl) {
         mutableStateOf(false)
     }
     var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
     var selectedAudioLabel by remember { mutableStateOf("Padrão") }
 
+    val timelineFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+
     val availableQualitySources = remember(compatibleSources, initialSource) {
         if (compatibleSources.isNotEmpty()) compatibleSources else listOf(initialSource)
     }
-    val latestQualitySources by rememberUpdatedState(availableQualitySources)
-    val latestIsLiveChannel by rememberUpdatedState(isLiveChannel)
-    val latestDisplayTitle by rememberUpdatedState(displayTitle)
-    val latestInitialSource by rememberUpdatedState(initialSource)
 
     DisposableEffect(activity) {
         val prevOrientation = activity?.requestedOrientation
@@ -243,13 +309,84 @@ internal fun WebplayPlayerScreen(
             }
     }
 
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
     fun closePlayerAndSave() {
-        val finalPos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-        val finalDur = exoPlayer.duration.coerceAtLeast(0L)
+        val finalPos = if (isScrubbingTimeline) {
+            scrubTargetPositionMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+        }
+        val finalDur = exoPlayer.duration.coerceAtLeast(durationMs)
         if (!isLiveChannel) {
             onSaveProgress(currentSource.serverId, finalPos, finalDur)
         }
         onClose()
+    }
+
+    fun applyScrubPosition(targetMs: Long) {
+        if (isLiveChannel) return
+        val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+        val clamped = if (maxDur > 0L) targetMs.coerceIn(0L, maxDur) else targetMs.coerceAtLeast(0L)
+        isScrubbingTimeline = false
+        scrubTargetPositionMs = clamped
+        currentPositionMs = clamped
+        lastPositionMs = clamped
+        hasAppliedInitialSeek = true
+        exoPlayer.seekTo(clamped)
+        onSaveProgress(currentSource.serverId, clamped, maxDur)
+        showControls = true
+    }
+
+    fun stepTimelineBy(deltaMs: Long) {
+        if (isLiveChannel) return
+        val basePos = if (isScrubbingTimeline) {
+            scrubTargetPositionMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+        }
+        val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+        val nextPos = if (maxDur > 0L) {
+            (basePos + deltaMs).coerceIn(0L, maxDur)
+        } else {
+            (basePos + deltaMs).coerceAtLeast(0L)
+        }
+        isScrubbingTimeline = true
+        scrubTargetPositionMs = nextPos
+        showControls = true
+    }
+
+    // Atualiza posição e duração periodicamente durante reprodução VOD e salva progresso a cada ~15s
+    LaunchedEffect(exoPlayer, isLiveChannel, isPlaying, isScrubbingTimeline) {
+        if (isLiveChannel) return@LaunchedEffect
+        var ticksSinceSave = 0
+        while (true) {
+            delay(500L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (dur > 0L) durationMs = dur
+            if (!isScrubbingTimeline) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                currentPositionMs = pos
+                if (pos > 0L) lastPositionMs = pos
+                ticksSinceSave++
+                if (isPlaying && ticksSinceSave >= 30) {
+                    ticksSinceSave = 0
+                    onSaveProgress(currentSource.serverId, pos, dur)
+                }
+            }
+        }
+    }
+
+    // Auto-ocultar controles após inatividade (exceto quando estiver ajustando a linha do tempo)
+    LaunchedEffect(showControls, isPlaying, isScrubbingTimeline, showQualitySheet, showAudioSheet, showEpgOverlay) {
+        if (showControls && isPlaying && !isScrubbingTimeline && !showQualitySheet && !showAudioSheet && !showEpgOverlay) {
+            delay(5_500L)
+            showControls = false
+        }
     }
 
     BackHandler(enabled = true) {
@@ -257,6 +394,10 @@ internal fun WebplayPlayerScreen(
             showEpgOverlay -> showEpgOverlay = false
             showQualitySheet -> showQualitySheet = false
             showAudioSheet -> showAudioSheet = false
+            isScrubbingTimeline -> {
+                isScrubbingTimeline = false
+                scrubTargetPositionMs = currentPositionMs
+            }
             else -> closePlayerAndSave()
         }
     }
@@ -273,7 +414,7 @@ internal fun WebplayPlayerScreen(
         failedCompositeIds = emptySet()
         sameUrlRetryCount = 0
         statusNotice = if (isAuto) "Tentando reconectar automaticamente..." else "Reconectando transmissão..."
-        currentSource = latestInitialSource
+        currentSource = initialSource
         reloadTrigger++
     }
 
@@ -283,8 +424,7 @@ internal fun WebplayPlayerScreen(
     ) {
         val failedUrl = currentSource.streamUrl.trim()
 
-        // 0. Reconexão curta (1 tentativa após 2s) na mesma URL para micro-oscilações de rede/servidor
-        val canQuickRetry = latestIsLiveChannel &&
+        val canQuickRetry = isLiveChannel &&
             sameUrlRetryCount < 1 &&
             category !in setOf(PlaybackErrorCategory.CODEC, PlaybackErrorCategory.HTTP_AUTH)
 
@@ -299,8 +439,7 @@ internal fun WebplayPlayerScreen(
         val updatedFailedUrls = failedUrls + failedUrl
         failedUrls = updatedFailedUrls
 
-        // 1. Para TV ao vivo, alterna o formato (.m3u8 <-> .ts) via Uri.path preservando query params (?token=...)
-        val altLiveUrl = if (latestIsLiveChannel) {
+        val altLiveUrl = if (isLiveChannel) {
             toggleLiveStreamFormatPreservingQuery(failedUrl)?.takeIf { it !in updatedFailedUrls }
         } else null
 
@@ -311,11 +450,10 @@ internal fun WebplayPlayerScreen(
             return
         }
 
-        // 2. Marca esta qualidade/fonte como esgotada e avança sucessivamente para a próxima qualidade
         val updatedFailedIds = failedCompositeIds + currentSource.compositeId
         failedCompositeIds = updatedFailedIds
 
-        val nextFallback = latestQualitySources.firstOrNull { candidate ->
+        val nextFallback = availableQualitySources.firstOrNull { candidate ->
             val candidateUrl = candidate.streamUrl.trim()
             candidate.isAvailable &&
                 candidateUrl.isNotBlank() &&
@@ -343,16 +481,13 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    val latestIsExhausted by rememberUpdatedState(isPlaybackExhausted)
-
-    // Observa o retorno da conexão de rede (Wi-Fi / Ethernet / Dados) para retomar automaticamente após queda
-    DisposableEffect(context) {
+    DisposableEffect(context, isPlaybackExhausted) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val mainHandler = Handler(Looper.getMainLooper())
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 mainHandler.post {
-                    if (latestIsExhausted) {
+                    if (isPlaybackExhausted) {
                         autoRecoveryAttempted = false
                         retryFromBeginning(isAuto = true)
                     }
@@ -374,7 +509,6 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    // Recuperação automática única após 15s caso todas as qualidades tenham ficado indisponíveis temporariamente
     LaunchedEffect(isPlaybackExhausted) {
         if (isPlaybackExhausted && !autoRecoveryAttempted) {
             delay(15_000L)
@@ -391,26 +525,24 @@ internal fun WebplayPlayerScreen(
             isBuffering = true
             isPlaybackExhausted = false
             hasAppliedInitialSeek = false
-            WebplayPerfMonitor.markChannelTuneStart(latestDisplayTitle)
+            WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
-            exoPlayer.setMediaItem(mediaSourceItem, /* resetPosition = */ true)
+            exoPlayer.setMediaItem(mediaSourceItem, true)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         }
     }
 
-    // Timeout de segurança para TV ao vivo: se ficar travado carregando por 12s sem abrir, tenta reconectar/alternar
     LaunchedEffect(currentSource.streamUrl, reloadTrigger, isBuffering, isLiveChannel) {
         if (isLiveChannel && isBuffering && currentSource.streamUrl.isNotBlank()) {
             delay(12_000L)
             if (isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
-                WebplayPerfMonitor.logPlaybackError(latestDisplayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
+                WebplayPerfMonitor.logPlaybackError(displayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
                 tryFallbackToNextQuality("12s sem resposta", PlaybackErrorCategory.TIMEOUT)
             }
         }
     }
 
-    // Oculta automaticamente o aviso de troca bem-sucedida após o canal estabilizar
     LaunchedEffect(statusNotice, isBuffering, isPlaying, isPlaybackExhausted) {
         if (statusNotice != null && !isBuffering && isPlaying && !isPlaybackExhausted) {
             delay(3500L)
@@ -423,12 +555,12 @@ internal fun WebplayPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    WebplayPerfMonitor.markChannelReady(latestDisplayTitle)
+                    WebplayPerfMonitor.markChannelReady(displayTitle)
                     isPlaybackExhausted = false
                     autoRecoveryAttempted = false
                     sameUrlRetryCount = 0
                     previousWorkingSource = currentSource
-                    if (!latestIsLiveChannel && !hasAppliedInitialSeek) {
+                    if (!isLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
                         val targetSeek = if (lastPositionMs > 0L) lastPositionMs else startPositionMs
                         if (targetSeek > 0L) {
@@ -437,9 +569,9 @@ internal fun WebplayPlayerScreen(
                     }
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
-                if (!latestIsLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
+                if (!isLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.coerceAtLeast(durationMs)
                     lastPositionMs = pos
                     onSaveProgress(currentSource.serverId, pos, dur)
                 }
@@ -455,15 +587,11 @@ internal fun WebplayPlayerScreen(
                     if (group.type == C.TRACK_TYPE_AUDIO) {
                         for (i in 0 until group.length) {
                             val fmt = group.getTrackFormat(i)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() }?.uppercase()
-                            val labelName = fmt.label?.takeIf { it.isNotBlank() }
-                            val title = when {
-                                labelName != null && lang != null -> "$labelName ($lang)"
-                                labelName != null -> labelName
-                                lang != null -> "Áudio $lang #${idx + 1}"
-                                else -> "Faixa de Áudio #${idx + 1}"
-                            }
-                            extracted.add(title to TrackSelectionOverride(group.mediaTrackGroup, i))
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.getDefault())
+                            val label = fmt.label?.takeIf { it.isNotBlank() }
+                                ?: lang
+                                ?: "Áudio ${idx + 1}.${i + 1}"
+                            extracted.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
                         }
                     }
                 }
@@ -471,10 +599,13 @@ internal fun WebplayPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-                val (category, detail) = classifyPlaybackError(error)
-                WebplayPerfMonitor.logPlaybackError(latestDisplayTitle, detail, category)
-                tryFallbackToNextQuality(detail, category)
+                val cat = categorizePlaybackException(error)
+                WebplayPerfMonitor.logPlaybackError(
+                    displayTitle,
+                    error.errorCodeName,
+                    cat
+                )
+                tryFallbackToNextQuality(error.errorCodeName, cat)
             }
         }
         exoPlayer.addListener(listener)
@@ -483,324 +614,76 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer, isLiveChannel, currentSource.serverId) {
-        var ticksSinceSave = 0
-        while (true) {
-            delay(1000L)
-            if (!isLiveChannel) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
-                currentPositionMs = pos
-                if (dur > 0L) durationMs = dur
-                if (pos > 0L) lastPositionMs = pos
-                ticksSinceSave++
-                if (ticksSinceSave >= 10 && pos > 0L) {
-                    ticksSinceSave = 0
-                    onSaveProgress(currentSource.serverId, pos, dur)
-                }
-            }
-        }
-    }
-
-    val playerRootFocusRequester = remember { FocusRequester() }
-    var lastControlInteractionTick by remember { mutableStateOf(0) }
-
-    val showNextEpisodePrompt = !isLiveChannel &&
-        onPlayNextEpisode != null &&
-        !dismissedNextEpisodePrompt &&
-        durationMs > 60_000L &&
-        currentPositionMs > 0L &&
-        (durationMs - currentPositionMs) <= 30_000L
-
-    // Lista ordenada de controles navegáveis por ESQUERDA / DIREITA / CIMA / BAIXO / OK no Player
-    val controlIds = remember(isLiveChannel, availableQualitySources.size, audioTracks.size, showNextEpisodePrompt) {
-        buildList {
-            add("BACK")
-            if (isLiveChannel) add("GUIDE")
-            if (availableQualitySources.size > 1 || isLiveChannel) add("QUALITY")
-            if (audioTracks.size > 1) add("AUDIO")
-            add("FAVORITE")
-            if (!isLiveChannel) add("REWIND")
-            add("PLAY_PAUSE")
-            if (!isLiveChannel) add("FORWARD")
-            if (showNextEpisodePrompt) add("NEXT_EPISODE")
-        }
-    }
-
-    var focusedControlId by remember(mediaItem.compositeId, isLiveChannel) {
-        mutableStateOf(
-            if (isLiveChannel || availableQualitySources.size > 1) "QUALITY" else "PLAY_PAUSE"
-        )
-    }
-    LaunchedEffect(controlIds) {
-        if (focusedControlId !in controlIds) {
-            focusedControlId = controlIds.firstOrNull { it == "QUALITY" }
-                ?: controlIds.firstOrNull { it == "PLAY_PAUSE" }
-                ?: controlIds.first()
-        }
-    }
-
-    var selectedQualityIndex by remember(mediaItem.compositeId) { mutableStateOf(0) }
-    var selectedAudioIndex by remember(mediaItem.compositeId) { mutableStateOf(0) }
-
-    fun openQualityOverlay() {
-        val activeIdx = availableQualitySources.indexOfFirst { it.streamUrl == currentSource.streamUrl }
-        selectedQualityIndex = if (activeIdx >= 0) activeIdx else 0
-        showQualitySheet = true
-        showAudioSheet = false
-        lastControlInteractionTick++
-    }
-
-    fun openAudioOverlay() {
-        val activeIdx = audioTracks.indexOfFirst { it.first == selectedAudioLabel }
-        selectedAudioIndex = if (activeIdx >= 0) activeIdx else 0
-        showAudioSheet = true
-        showQualitySheet = false
-        lastControlInteractionTick++
-    }
-
-    fun applyQualityByIndex(idx: Int) {
-        val src = availableQualitySources.getOrNull(idx) ?: return
-        lastPositionMs = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-        statusNotice = null
-        failedUrls = failedUrls - src.streamUrl.trim()
-        failedCompositeIds = failedCompositeIds - src.compositeId
-        currentSource = src
-        showQualitySheet = false
-        lastControlInteractionTick++
-    }
-
-    fun applyAudioByIndex(idx: Int) {
-        val pair = audioTracks.getOrNull(idx) ?: return
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-            .buildUpon()
-            .setOverrideForType(pair.second)
-            .build()
-        selectedAudioLabel = pair.first
-        showAudioSheet = false
-        lastControlInteractionTick++
-    }
-
-    fun executeControlAction(controlId: String) {
-        lastControlInteractionTick++
-        when (controlId) {
-            "BACK" -> closePlayerAndSave()
-            "GUIDE" -> showEpgOverlay = true
-            "QUALITY" -> openQualityOverlay()
-            "AUDIO" -> if (audioTracks.isNotEmpty()) openAudioOverlay()
-            "FAVORITE" -> onToggleFavorite()
-            "REWIND" -> {
-                val next = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                exoPlayer.seekTo(next)
-                currentPositionMs = next
-                lastPositionMs = next
-            }
-            "PLAY_PAUSE" -> {
-                if (isPlaybackExhausted) {
-                    retryFromBeginning(isAuto = false)
-                } else if (exoPlayer.isPlaying) {
-                    exoPlayer.pause()
+    // Intercepta teclas de avanço/retrocesso e D-pad quando os controles estão ocultos em VOD
+    DisposableEffect(isLiveChannel, isScrubbingTimeline, showControls) {
+        WebplayRemoteKeyDispatcher.setHandler { ev ->
+            if (ev.action != AndroidKeyEvent.ACTION_DOWN) return@setHandler false
+            when (ev.keyCode) {
+                AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                AndroidKeyEvent.KEYCODE_CHANNEL_UP -> {
                     if (!isLiveChannel) {
-                        onSaveProgress(
-                            currentSource.serverId,
-                            exoPlayer.currentPosition.coerceAtLeast(0L),
-                            exoPlayer.duration.coerceAtLeast(0L)
-                        )
-                    }
-                } else {
-                    exoPlayer.play()
+                        stepTimelineBy(10_000L)
+                        true
+                    } else false
                 }
-            }
-            "FORWARD" -> {
-                val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                val next = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                exoPlayer.seekTo(next)
-                currentPositionMs = next
-                lastPositionMs = next
-            }
-            "NEXT_EPISODE" -> {
-                onSaveProgress(currentSource.serverId, durationMs, durationMs)
-                onPlayNextEpisode?.invoke()
-            }
-        }
-    }
-
-    val qualityRowState = rememberLazyListState()
-    val audioRowState = rememberLazyListState()
-
-    LaunchedEffect(showQualitySheet, selectedQualityIndex) {
-        if (showQualitySheet && selectedQualityIndex in availableQualitySources.indices) {
-            runCatching { qualityRowState.animateScrollToItem(selectedQualityIndex) }
-        }
-    }
-
-    LaunchedEffect(showAudioSheet, selectedAudioIndex) {
-        if (showAudioSheet && selectedAudioIndex in audioTracks.indices) {
-            runCatching { audioRowState.animateScrollToItem(selectedAudioIndex) }
-        }
-    }
-
-    fun handleHardwareRemoteKeyEvent(event: AndroidKeyEvent): Boolean {
-        if (showEpgOverlay) return false
-
-        val code = event.keyCode
-        val isConfirm = code == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
-            code == AndroidKeyEvent.KEYCODE_ENTER ||
-            code == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER ||
-            code == AndroidKeyEvent.KEYCODE_BUTTON_A ||
-            code == AndroidKeyEvent.KEYCODE_SPACE
-        val isLeft = code == AndroidKeyEvent.KEYCODE_DPAD_LEFT
-        val isRight = code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT
-        val isUp = code == AndroidKeyEvent.KEYCODE_DPAD_UP
-        val isDown = code == AndroidKeyEvent.KEYCODE_DPAD_DOWN
-        val isPlayPauseKey = code == AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-        val isHandledKey = isConfirm || isLeft || isRight || isUp || isDown || isPlayPauseKey
-
-        if (!isHandledKey) return false
-
-        // Consome ACTION_UP para evitar disparo duplicado ou perda de foco na TV Box
-        if (event.action != AndroidKeyEvent.ACTION_DOWN) {
-            return true
-        }
-
-        lastControlInteractionTick++
-
-        if (isPlayPauseKey && event.repeatCount == 0) {
-            executeControlAction("PLAY_PAUSE")
-            return true
-        }
-
-        // 1. Navegação dentro do seletor de QUALIDADE (ESQUERDA / DIREITA / CIMA / BAIXO + OK / ENTER)
-        if (showQualitySheet) {
-            val total = availableQualitySources.size
-            if (total > 0) {
-                when {
-                    isLeft || isUp -> {
-                        selectedQualityIndex = (selectedQualityIndex - 1 + total) % total
-                    }
-                    isRight || isDown -> {
-                        selectedQualityIndex = (selectedQualityIndex + 1) % total
-                    }
-                    isConfirm && event.repeatCount == 0 -> {
-                        applyQualityByIndex(selectedQualityIndex)
-                    }
+                AndroidKeyEvent.KEYCODE_MEDIA_REWIND,
+                AndroidKeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    if (!isLiveChannel) {
+                        stepTimelineBy(-10_000L)
+                        true
+                    } else false
                 }
-            }
-            return true
-        }
-
-        // 2. Navegação dentro do seletor de ÁUDIO (ESQUERDA / DIREITA / CIMA / BAIXO + OK / ENTER)
-        if (showAudioSheet) {
-            val total = audioTracks.size
-            if (total > 0) {
-                when {
-                    isLeft || isUp -> {
-                        selectedAudioIndex = (selectedAudioIndex - 1 + total) % total
-                    }
-                    isRight || isDown -> {
-                        selectedAudioIndex = (selectedAudioIndex + 1) % total
-                    }
-                    isConfirm && event.repeatCount == 0 -> {
-                        applyAudioByIndex(selectedAudioIndex)
-                    }
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!isLiveChannel && !showControls) {
+                        stepTimelineBy(10_000L)
+                        true
+                    } else false
                 }
-            }
-            return true
-        }
-
-        // 3. Se os controles estiverem ocultos, qualquer seta ou OK reabre já destacando Qualidade/Play
-        if (!showControls) {
-            showControls = true
-            if (focusedControlId !in controlIds) {
-                focusedControlId = if ("QUALITY" in controlIds) "QUALITY" else "PLAY_PAUSE"
-            }
-            return true
-        }
-
-        // 4. Navegação pelos controles visíveis do Player (ESQUERDA / DIREITA / CIMA / BAIXO / OK)
-        val currentIdx = controlIds.indexOf(focusedControlId).coerceAtLeast(0)
-        when {
-            isLeft -> {
-                val nextIdx = (currentIdx - 1 + controlIds.size) % controlIds.size
-                focusedControlId = controlIds[nextIdx]
-            }
-            isRight -> {
-                val nextIdx = (currentIdx + 1) % controlIds.size
-                focusedControlId = controlIds[nextIdx]
-            }
-            isDown -> {
-                if (focusedControlId in setOf("BACK", "GUIDE", "QUALITY", "AUDIO", "FAVORITE")) {
-                    focusedControlId = "PLAY_PAUSE"
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!isLiveChannel && !showControls) {
+                        stepTimelineBy(-10_000L)
+                        true
+                    } else false
                 }
-            }
-            isUp -> {
-                if (focusedControlId in setOf("REWIND", "PLAY_PAUSE", "FORWARD")) {
-                    focusedControlId = when {
-                        "QUALITY" in controlIds -> "QUALITY"
-                        "FAVORITE" in controlIds -> "FAVORITE"
-                        else -> "BACK"
-                    }
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                AndroidKeyEvent.KEYCODE_ENTER -> {
+                    if (isScrubbingTimeline) {
+                        applyScrubPosition(scrubTargetPositionMs)
+                        true
+                    } else if (!showControls) {
+                        showControls = true
+                        true
+                    } else false
                 }
-            }
-            isConfirm && event.repeatCount == 0 -> {
-                executeControlAction(focusedControlId)
+                else -> false
             }
         }
-        return true
-    }
-
-    val latestKeyHandler by rememberUpdatedState<(AndroidKeyEvent) -> Boolean> { event ->
-        handleHardwareRemoteKeyEvent(event)
-    }
-
-    // Registra o interceptador nativo diretamente na MainActivity.dispatchKeyEvent
-    DisposableEffect(Unit) {
-        WebplayRemoteKeyDispatcher.setHandler { ev -> latestKeyHandler(ev) }
         onDispose {
             WebplayRemoteKeyDispatcher.setHandler(null)
         }
     }
 
-    // Garante foco também na árvore Compose quando o EPG overlay não estiver aberto
-    LaunchedEffect(showEpgOverlay, showQualitySheet, showAudioSheet, showControls) {
-        if (!showEpgOverlay) {
-            delay(50L)
-            runCatching { playerRootFocusRequester.requestFocus() }
-        }
-    }
+    val effectivePosMs = if (isScrubbingTimeline) scrubTargetPositionMs else currentPositionMs
+    val progressFraction = if (durationMs > 0L) {
+        (effectivePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
 
-    LaunchedEffect(showControls, isPlaying, showQualitySheet, showAudioSheet, showEpgOverlay, lastControlInteractionTick) {
-        if (showControls && isPlaying && !showQualitySheet && !showAudioSheet && !showEpgOverlay) {
-            delay(7000L)
-            showControls = false
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            val pos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
-            val dur = exoPlayer.duration.coerceAtLeast(0L)
-            if (!isLiveChannel) {
-                onSaveProgress(currentSource.serverId, pos, dur)
-            }
-            exoPlayer.release()
-        }
-    }
+    val showNextEpisodeBanner = !isLiveChannel &&
+        onPlayNextEpisode != null &&
+        !dismissedNextEpisodePrompt &&
+        durationMs > 15_000L &&
+        (durationMs - currentPositionMs) in 1L..25_000L
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .onPreviewKeyEvent { keyEvent ->
-                handleHardwareRemoteKeyEvent(keyEvent.nativeKeyEvent)
-            }
-            .focusRequester(playerRootFocusRequester)
-            .focusable(enabled = !showEpgOverlay)
-            .pointerInput(showQualitySheet, showAudioSheet, showEpgOverlay) {
+            .background(BgDeepBlack)
+            .pointerInput(Unit) {
                 detectTapGestures(onTap = {
-                    if (!showQualitySheet && !showAudioSheet && !showEpgOverlay) {
+                    if (isScrubbingTimeline) {
+                        applyScrubPosition(scrubTargetPositionMs)
+                    } else {
                         showControls = !showControls
-                        if (showControls) lastControlInteractionTick++
                     }
                 })
             }
@@ -810,36 +693,43 @@ internal fun WebplayPlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
-                    keepScreenOn = true
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 }
             },
-            update = { view ->
-                if (view.player !== exoPlayer) view.player = exoPlayer
+            update = { pv ->
+                if (pv.player !== exoPlayer) pv.player = exoPlayer
             },
             modifier = Modifier.fillMaxSize()
         )
 
         if (isBuffering) {
-            CircularProgressIndicator(
-                color = AccentRed,
-                modifier = Modifier.align(Alignment.Center).size(44.dp)
-            )
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = AccentRed, modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (isLiveChannel) "Sintonizando canal..." else "Carregando mídia...",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         if (statusNotice != null) {
             Surface(
-                color = Color.Black.copy(alpha = 0.84f),
+                color = BgGraphite.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
+                border = BorderStroke(1.dp, if (isPlaybackExhausted) StatusOffline else AccentRed.copy(alpha = 0.7f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 66.dp, start = 24.dp, end = 24.dp)
+                    .padding(top = 64.dp, start = 20.dp, end = 20.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -847,722 +737,335 @@ internal fun WebplayPlayerScreen(
                         text = statusNotice!!,
                         color = Color.White,
                         fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isPlaybackExhausted) {
-                        TextButton(
-                            onClick = { retryFromBeginning(isAuto = false) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) {
-                            Text("Tentar novamente", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (previousWorkingSource != null && previousWorkingSource?.streamUrl != currentSource.streamUrl) {
-                        TextButton(
-                            onClick = {
-                                statusNotice = null
-                                isPlaybackExhausted = false
-                                currentSource = previousWorkingSource!!
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Text("Voltar anterior", color = AccentRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    IconButton(
-                        onClick = { statusNotice = null },
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                        WebplayFocusButton(
+                            text = "Tentar novamente",
+                            icon = Icons.Default.Refresh,
+                            onClick = { retryFromBeginning(isAuto = false) }
+                        )
                     }
                 }
             }
         }
 
-        AnimatedVisibility(
-            visible = showControls && !showQualitySheet && !showAudioSheet && !showEpgOverlay,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(150)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f))) {
+        if (showNextEpisodeBanner && nextEpisodeLabel != null && onPlayNextEpisode != null) {
+            Surface(
+                color = BgGraphite.copy(alpha = 0.95f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.5.dp, AccentRed),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = if (showControls) 110.dp else 24.dp, end = 20.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent)))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    TvPlayerCircleButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Voltar",
-                        highlighted = focusedControlId == "BACK",
-                        onClick = {
-                            focusedControlId = "BACK"
-                            executeControlAction("BACK")
-                        }
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column {
                         Text(
-                            text = displayTitle,
+                            text = "Próximo episódio",
+                            color = AccentRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = nextEpisodeLabel,
                             color = Color.White,
-                            fontSize = 16.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val qualityBadge = currentSource.qualityLabel.ifBlank { currentSource.serverName }
-                        Text(
-                            text = if (isLiveChannel) "AO VIVO • $qualityBadge" else currentSource.serverName,
-                            color = if (isLiveChannel) AccentRed else TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
-
-                    if (isLiveChannel) {
-                        TvPlayerPillButton(
-                            icon = Icons.Default.CalendarMonth,
-                            label = "Guia TV",
-                            accentIcon = true,
-                            highlighted = focusedControlId == "GUIDE",
-                            onClick = {
-                                focusedControlId = "GUIDE"
-                                executeControlAction("GUIDE")
-                            }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    if (availableQualitySources.size > 1 || isLiveChannel) {
-                        TvPlayerPillButton(
-                            icon = Icons.Default.HighQuality,
-                            label = currentSource.qualityLabel.ifBlank { "Qualidade" },
-                            accentIcon = false,
-                            highlighted = focusedControlId == "QUALITY",
-                            onClick = {
-                                focusedControlId = "QUALITY"
-                                executeControlAction("QUALITY")
-                            }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    if (audioTracks.size > 1) {
-                        TvPlayerCircleButton(
-                            icon = Icons.Default.Audiotrack,
-                            contentDescription = "Faixa de áudio",
-                            highlighted = focusedControlId == "AUDIO",
-                            onClick = {
-                                focusedControlId = "AUDIO"
-                                executeControlAction("AUDIO")
-                            }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    TvPlayerPillButton(
-                        icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        label = if (isFavorite) "Favoritado" else "Favoritar",
-                        accentIcon = isFavorite,
-                        highlighted = focusedControlId == "FAVORITE",
-                        onClick = {
-                            focusedControlId = "FAVORITE"
-                            executeControlAction("FAVORITE")
-                        }
+                    WebplayFocusButton(
+                        text = "Assistir agora",
+                        icon = Icons.Default.SkipNext,
+                        onClick = onPlayNextEpisode
+                    )
+                    WebplayFocusOutlinedButton(
+                        text = "Fechar",
+                        onClick = { dismissedNextEpisodePrompt = true }
                     )
                 }
+            }
+        }
 
+        AnimatedVisibility(
+            visible = showControls || isScrubbingTimeline,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Barra superior
                 Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(26.dp)
-                ) {
-                    if (!isLiveChannel) {
-                        TvPlayerCircleButton(
-                            icon = Icons.Default.Replay10,
-                            contentDescription = "-10s",
-                            highlighted = focusedControlId == "REWIND",
-                            onClick = {
-                                focusedControlId = "REWIND"
-                                executeControlAction("REWIND")
-                            },
-                            modifier = Modifier.size(50.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
+                            )
                         )
-                    }
-
-                    val isPlayHighlighted = focusedControlId == "PLAY_PAUSE"
-                    Surface(
-                        onClick = {
-                            focusedControlId = "PLAY_PAUSE"
-                            executeControlAction("PLAY_PAUSE")
-                        },
-                        color = AccentRed.copy(alpha = if (isPlayHighlighted) 1f else 0.88f),
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            width = if (isPlayHighlighted) 3.dp else 1.dp,
-                            color = if (isPlayHighlighted) Color.White else AccentRed
-                        ),
-                        modifier = Modifier
-                            .size(66.dp)
-                            .scale(if (isPlayHighlighted) 1.08f else 1f)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
+                        WebplayFocusIconButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Voltar",
+                            onClick = { closePlayerAndSave() }
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayTitle,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val qualLabel = currentSource.qualityLabel.ifBlank { currentSource.serverName }
+                            Text(
+                                text = "${currentSource.serverName} • $qualLabel",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    if (!isLiveChannel) {
-                        TvPlayerCircleButton(
-                            icon = Icons.Default.Forward10,
-                            contentDescription = "+10s",
-                            highlighted = focusedControlId == "FORWARD",
-                            onClick = {
-                                focusedControlId = "FORWARD"
-                                executeControlAction("FORWARD")
-                            },
-                            modifier = Modifier.size(50.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isLiveChannel) {
+                            WebplayFocusOutlinedButton(
+                                text = "Guia TV",
+                                icon = Icons.Default.CalendarMonth,
+                                onClick = { showEpgOverlay = !showEpgOverlay }
+                            )
+                        }
+                        if (availableQualitySources.size > 1 || isLiveChannel) {
+                            WebplayFocusOutlinedButton(
+                                text = "Qualidade",
+                                icon = Icons.Default.HighQuality,
+                                onClick = { showQualitySheet = !showQualitySheet }
+                            )
+                        }
+                        if (audioTracks.isNotEmpty()) {
+                            WebplayFocusOutlinedButton(
+                                text = "Áudio",
+                                icon = Icons.Default.VolumeUp,
+                                onClick = { showAudioSheet = !showAudioSheet }
+                            )
+                        }
+                        WebplayFocusIconButton(
+                            icon = if (isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Favoritar",
+                            tint = if (isFavorite) AccentRed else Color.White,
+                            onClick = onToggleFavorite
                         )
                     }
                 }
 
-                if (isLiveChannel) {
-                    val curProg = liveEpgInfo?.current
-                    val nxtProg = liveEpgInfo?.next
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))))
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                    ) {
+                // Painel inferior: Linha do tempo interativa pelo controle (VOD) ou EPG ao vivo
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))
+                            )
+                        )
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isLiveChannel) {
+                        val curProg = liveEpgInfo?.current
                         if (curProg != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "AGORA: ${curProg.title}",
+                                    text = "Agora: ${curProg.title}",
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(12.dp))
                                 Text(
-                                    text = "${EpgRepository.formatTimeLocal(curProg.startTimeMs)} – ${EpgRepository.formatTimeLocal(curProg.endTimeMs)}",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "${EpgRepository.formatTimeLocal(curProg.startTimeMs)}–${EpgRepository.formatTimeLocal(curProg.endTimeMs)}",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.25f))
+                                    .background(Color.White.copy(alpha = 0.2f))
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(liveEpgInfo?.progressFraction(liveEpgNowMs) ?: 0f)
+                                        .fillMaxWidth(liveEpgInfo!!.progressFraction(liveEpgNowMs))
                                         .fillMaxHeight()
                                         .background(AccentRed)
                                 )
                             }
-                            if (nxtProg != null) {
-                                Spacer(Modifier.height(5.dp))
+                        }
+                    } else {
+                        // Linha do tempo navegável pelo controle remoto (Esquerda/Direita para retroceder/avançar, OK para confirmar)
+                        val timelineInteraction = remember { MutableInteractionSource() }
+                        val isTimelineFocused by timelineInteraction.collectIsFocusedAsState()
+                        val barBg by animateColorAsState(
+                            targetValue = if (isTimelineFocused || isScrubbingTimeline) {
+                                BgGraphite.copy(alpha = 0.92f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(130),
+                            label = "timelineBoxBg"
+                        )
+                        val barBorder by animateColorAsState(
+                            targetValue = if (isTimelineFocused || isScrubbingTimeline) Color.White else Color.Transparent,
+                            animationSpec = tween(130),
+                            label = "timelineBoxBorder"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(barBg)
+                                .border(
+                                    width = if (isTimelineFocused || isScrubbingTimeline) 2.dp else 0.dp,
+                                    color = barBorder,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .focusRequester(timelineFocusRequester)
+                                .focusable(interactionSource = timelineInteraction)
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (keyEvent.key) {
+                                        Key.DirectionLeft -> {
+                                            stepTimelineBy(-10_000L)
+                                            true
+                                        }
+                                        Key.DirectionRight -> {
+                                            stepTimelineBy(10_000L)
+                                            true
+                                        }
+                                        Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                            if (isScrubbingTimeline) {
+                                                applyScrubPosition(scrubTargetPositionMs)
+                                            } else {
+                                                exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "PRÓXIMO (${EpgRepository.formatTimeLocal(nxtProg.startTimeMs)}): ${nxtProg.title}",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp,
+                                    text = formatPlayerTimeMs(effectivePosMs),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isScrubbingTimeline) {
+                                        "◀ / ▶ linha do tempo • OK para avançar/retroceder"
+                                    } else {
+                                        "Selecione a linha do tempo: ◀ -10s  |  ▶ +10s"
+                                    },
+                                    color = if (isScrubbingTimeline || isTimelineFocused) AccentRed else TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                        } else {
-                            Text(
-                                text = "Programação indisponível",
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-
-                if (!isLiveChannel && durationMs > 0L) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))))
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                    ) {
-                        Slider(
-                            value = (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                            onValueChange = { frac ->
-                                val target = (frac * durationMs).toLong()
-                                currentPositionMs = target
-                                lastPositionMs = target
-                                exoPlayer.seekTo(target)
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentRed,
-                                activeTrackColor = AccentRed,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                            )
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = DateUtils.formatElapsedTime(currentPositionMs / 1000L),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = DateUtils.formatElapsedTime(durationMs / 1000L),
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Cartão flutuante de "Próximo Episódio" nos últimos 30s de séries
-        AnimatedVisibility(
-            visible = showNextEpisodePrompt && !showQualitySheet && !showAudioSheet && !showEpgOverlay,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 78.dp)
-        ) {
-            val isNextFocused = focusedControlId == "NEXT_EPISODE"
-            Surface(
-                color = BgGraphite.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(
-                    width = if (isNextFocused) 2.5.dp else 1.dp,
-                    color = if (isNextFocused) Color.White else AccentRed
-                ),
-                shadowElevation = 10.dp,
-                modifier = Modifier.widthIn(min = 240.dp, max = 340.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "PRÓXIMO EPISÓDIO",
-                            color = AccentRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.6.sp
-                        )
-                        IconButton(
-                            onClick = { dismissedNextEpisodePrompt = true },
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dispensar",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = nextEpisodeLabel ?: "Avançar para o próximo episódio",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = {
-                            focusedControlId = "NEXT_EPISODE"
-                            executeControlAction("NEXT_EPISODE")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(40.dp)
-                    ) {
-                        Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Assistir agora", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-        }
-
-        // Overlay de seleção de QUALIDADE dentro do próprio Player (navegável por ESQUERDA/DIREITA/CIMA/BAIXO + OK/ENTER)
-        if (showQualitySheet) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { showQualitySheet = false })
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    color = BgGraphite,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, BorderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth(0.86f)
-                        .widthIn(max = 560.dp)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
                                 Text(
-                                    text = "Qualidade e Servidores",
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                Text(
-                                    text = "Use ESQUERDA / DIREITA para escolher e OK / ENTER para confirmar",
+                                    text = if (durationMs > 0L) formatPlayerTimeMs(durationMs) else "--:--",
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            IconButton(onClick = { showQualitySheet = false }) {
-                                Icon(Icons.Default.Close, contentDescription = "Fechar", tint = TextSecondary)
-                            }
-                        }
 
-                        Spacer(Modifier.height(14.dp))
-
-                        LazyRow(
-                            state = qualityRowState,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            itemsIndexed(availableQualitySources) { idx, src ->
-                                val isCurrentPlaying = src.streamUrl == currentSource.streamUrl
-                                val isHighlighted = idx == selectedQualityIndex
-                                val qLabel = src.qualityLabel.ifBlank { "Padrão" }
-
-                                Surface(
-                                    onClick = { applyQualityByIndex(idx) },
-                                    color = when {
-                                        isHighlighted -> AccentRed
-                                        isCurrentPlaying -> AccentRed.copy(alpha = 0.25f)
-                                        else -> BgGraphiteLight
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(
-                                        width = if (isHighlighted) 2.5.dp else 1.dp,
-                                        color = when {
-                                            isHighlighted -> Color.White
-                                            isCurrentPlaying -> AccentRed
-                                            else -> BorderSubtle
-                                        }
-                                    ),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (isTimelineFocused || isScrubbingTimeline) 8.dp else 5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color.White.copy(alpha = 0.24f))
+                            ) {
+                                Box(
                                     modifier = Modifier
-                                        .widthIn(min = 132.dp)
-                                        .scale(if (isHighlighted) 1.04f else 1f)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        horizontalAlignment = Alignment.Start
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = qLabel,
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
-                                            if (isCurrentPlaying) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "Ativa",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(
-                                            text = src.serverName,
-                                            color = if (isHighlighted) Color.White.copy(alpha = 0.92f) else TextSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = if (isCurrentPlaying) "Em reprodução" else "Pressione OK",
-                                            color = if (isHighlighted) Color.White else TextSecondary.copy(alpha = 0.8f),
-                                            fontSize = 10.sp,
-                                            fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    }
-                                }
+                                        .fillMaxWidth(progressFraction)
+                                        .fillMaxHeight()
+                                        .background(AccentRed)
+                                )
                             }
                         }
-                    }
-                }
-            }
-        }
 
-        // Overlay de seleção de ÁUDIO dentro do próprio Player (ESQUERDA/DIREITA/CIMA/BAIXO + OK/ENTER)
-        if (showAudioSheet && audioTracks.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { showAudioSheet = false })
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    color = BgGraphite,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, BorderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth(0.84f)
-                        .widthIn(max = 520.dp)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Text(
-                            text = "Faixa de Áudio",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "Use ESQUERDA / DIREITA e OK / ENTER para selecionar",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        LazyRow(
-                            state = audioRowState,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        // Botões de retrocesso, play/pause, avanço e confirmação da linha do tempo
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            itemsIndexed(audioTracks) { idx, (label, _) ->
-                                val isSel = label == selectedAudioLabel
-                                val isHighlighted = idx == selectedAudioIndex
-                                Surface(
-                                    onClick = { applyAudioByIndex(idx) },
-                                    color = when {
-                                        isHighlighted -> AccentRed
-                                        isSel -> AccentRed.copy(alpha = 0.25f)
-                                        else -> BgGraphiteLight
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(
-                                        width = if (isHighlighted) 2.5.dp else 1.dp,
-                                        color = if (isHighlighted) Color.White else if (isSel) AccentRed else BorderSubtle
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (isSel) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
+                            WebplayFocusOutlinedButton(
+                                text = "-10s",
+                                icon = Icons.Default.FastRewind,
+                                onClick = { stepTimelineBy(-10_000L) }
+                            )
+                            WebplayFocusButton(
+                                text = if (isPlaying) "Pausar" else "Reproduzir",
+                                icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                onClick = { exoPlayer.playWhenReady = !exoPlayer.playWhenReady },
+                                modifier = Modifier.focusRequester(playPauseFocusRequester)
+                            )
+                            WebplayFocusOutlinedButton(
+                                text = "+10s",
+                                icon = Icons.Default.FastForward,
+                                onClick = { stepTimelineBy(10_000L) }
+                            )
+                            if (isScrubbingTimeline) {
+                                WebplayFocusButton(
+                                    text = "Ir para ${formatPlayerTimeMs(scrubTargetPositionMs)}",
+                                    icon = Icons.Default.PlayArrow,
+                                    onClick = { applyScrubPosition(scrubTargetPositionMs) }
+                                )
                             }
                         }
                     }
                 }
             }
         }
-
-        if (showEpgOverlay && isLiveChannel) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                EpgGuideScreen(
-                    viewModel = viewModel,
-                    servers = servers,
-                    selectedServerId = selectedServerId,
-                    isOverlayMode = true,
-                    onSelectServer = onSelectServer,
-                    onPlayChannel = { nextCh ->
-                        showEpgOverlay = false
-                        onSwitchChannel(nextCh)
-                    },
-                    onBack = { showEpgOverlay = false }
-                )
-            }
-        }
     }
-}
-
-@Composable
-private fun TvPlayerPillButton(
-    icon: ImageVector,
-    label: String,
-    accentIcon: Boolean,
-    highlighted: Boolean = false,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val activeHighlight = highlighted || isFocused
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        color = if (activeHighlight) AccentRed else BgGraphite.copy(alpha = 0.85f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(
-            width = if (activeHighlight) 2.5.dp else 1.dp,
-            color = when {
-                activeHighlight -> Color.White
-                accentIcon -> AccentRed.copy(alpha = 0.8f)
-                else -> Color.White.copy(alpha = 0.45f)
-            }
-        ),
-        modifier = modifier.scale(if (activeHighlight) 1.06f else 1f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (activeHighlight || !accentIcon) Color.White else AccentRed,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvPlayerCircleButton(
-    icon: ImageVector,
-    contentDescription: String,
-    tint: Color = Color.White,
-    highlighted: Boolean = false,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val activeHighlight = highlighted || isFocused
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        color = if (activeHighlight) AccentRed else BgGraphite.copy(alpha = 0.78f),
-        shape = CircleShape,
-        border = BorderStroke(
-            width = if (activeHighlight) 2.5.dp else 1.dp,
-            color = if (activeHighlight) Color.White else BorderSubtle
-        ),
-        modifier = modifier
-            .size(40.dp)
-            .scale(if (activeHighlight) 1.08f else 1f)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (activeHighlight) Color.White else tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-private fun toggleLiveStreamFormatPreservingQuery(rawUrl: String): String? {
-    return runCatching {
-        val uri = Uri.parse(rawUrl)
-        val path = uri.path ?: return null
-        val newPath = when {
-            path.endsWith(".m3u8", ignoreCase = true) -> path.dropLast(5) + ".ts"
-            path.endsWith(".ts", ignoreCase = true) -> path.dropLast(3) + ".m3u8"
-            else -> return null
-        }
-        uri.buildUpon().path(newPath).build().toString()
-    }.getOrNull()
-}
-
-private fun classifyPlaybackError(error: PlaybackException): Pair<PlaybackErrorCategory, String> {
-    val cause = error.cause
-    val httpEx = cause as? HttpDataSource.InvalidResponseCodeException
-    if (httpEx != null) {
-        val code = httpEx.responseCode
-        val cat = when (code) {
-            401, 403 -> PlaybackErrorCategory.HTTP_AUTH
-            else -> PlaybackErrorCategory.HTTP_SERVER
-        }
-        return cat to "HTTP $code • ${error.errorCodeName}"
-    }
-
-    val errorName = error.errorCodeName
-    val causeName = cause?.javaClass?.simpleName.orEmpty()
-    val category = when {
-        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            causeName.contains("Timeout", ignoreCase = true) ->
-            PlaybackErrorCategory.TIMEOUT
-        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            causeName.contains("UnknownHost", ignoreCase = true) ||
-            causeName.contains("ConnectException", ignoreCase = true) ->
-            PlaybackErrorCategory.NETWORK
-        error.errorCode in setOf(
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
-        ) || errorName.contains("DECOD", ignoreCase = true) ->
-            PlaybackErrorCategory.CODEC
-        else -> PlaybackErrorCategory.UNKNOWN
-    }
-    return category to errorName
 }
