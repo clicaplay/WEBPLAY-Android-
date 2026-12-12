@@ -685,6 +685,7 @@ class WebplayMainViewModel(
     }
 
     fun selectMediaTypeFilter(type: MediaType?) {
+        if (_selectedMediaType.value == type) return
         _selectedMediaType.value = type
         _categoryPreviews.value = emptyMap()
     }
