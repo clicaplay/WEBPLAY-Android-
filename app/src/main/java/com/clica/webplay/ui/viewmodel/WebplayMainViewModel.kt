@@ -220,12 +220,28 @@ class WebplayMainViewModel(
     }.flatMapLatest { params ->
         // Na aba Início (mediaType == null), conteúdos adultos permanecem sempre ocultos mesmo com PIN desbloqueado
         val effectiveHideAdult = params.hideAdult || params.mediaType == null
+        val isLiveOnly = params.mediaType == MediaType.LIVE_CHANNEL
+        val recentFlow = if (isLiveOnly) {
+            flowOf(emptyList())
+        } else {
+            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, effectiveHideAdult)
+        }
+        val moviesFlow = if (isLiveOnly || params.mediaType == MediaType.SERIES) {
+            flowOf(emptyList())
+        } else {
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, effectiveHideAdult)
+        }
+        val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
+            flowOf(emptyList())
+        } else {
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
+        }
         combine(
             repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, effectiveHideAdult),
             repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, effectiveHideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, effectiveHideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, effectiveHideAdult),
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
+            recentFlow,
+            moviesFlow,
+            seriesFlow
         ) { totalCount, categories, recent, movies, series ->
             WebplayUiState(
                 servers = params.servers,
