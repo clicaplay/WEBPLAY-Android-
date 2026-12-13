@@ -324,7 +324,7 @@ internal fun ServersManagementScreen(
             item(key = "global_sync_banner") {
                 val activeSync = activeSyncEntries.firstOrNull()?.value
                 val bannerTitle = when {
-                    pendingNewServerName != null -> "Adicionando servidor "${pendingNewServerName}"..."
+                    pendingNewServerName != null -> "Adicionando servidor \"${pendingNewServerName}\"..."
                     activeSync != null -> activeSync.stage.ifBlank { "Carregando lista do servidor..." }
                     else -> "Sincronizando catálogo do servidor..."
                 }
@@ -761,7 +761,7 @@ internal fun ServersManagementScreen(
             title = { Text("Remover servidor?", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Deseja excluir "${target.customName}" e todos os itens sincronizados dele?",
+                    "Deseja excluir \"${target.customName}\" e todos os itens sincronizados dele?",
                     color = TextSecondary
                 )
             },
