@@ -88,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -1071,171 +1073,235 @@ internal fun WebplayPlayerScreen(
         }
 
         if (showQualitySheet) {
+            val qCount = availableQualitySources.size + 1
+            val qRequesters = remember(qCount) { List(qCount) { FocusRequester() } }
+            var focusedQIdx by remember(showQualitySheet) { mutableStateOf(0) }
+
             LaunchedEffect(showQualitySheet) {
-                delay(60L)
-                runCatching { qualitySheetFocusRequester.requestFocus() }
+                delay(80L)
+                runCatching { qRequesters.firstOrNull()?.requestFocus() }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .pointerInput(Unit) { detectTapGestures(onTap = { showQualitySheet = false }) },
-                contentAlignment = Alignment.Center
+
+            Dialog(
+                onDismissRequest = { showQualitySheet = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
             ) {
-                Surface(
-                    color = BgGraphite,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.86f)
-                        .widthIn(max = 460.dp)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showQualitySheet = false }) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        color = BgGraphite,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                        modifier = Modifier
+                            .fillMaxWidth(0.86f)
+                            .widthIn(max = 460.dp)
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     ) {
-                        Text(
-                            text = "Qualidade / Fonte",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        availableQualitySources.forEachIndexed { idx, src ->
-                            val isSelected = src.compositeId == currentSource.compositeId && src.streamUrl == currentSource.streamUrl
-                            val label = buildString {
-                                append(src.serverName)
-                                if (src.qualityLabel.isNotBlank()) append(" • ").append(src.qualityLabel)
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Qualidade / Fonte",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            availableQualitySources.forEachIndexed { idx, src ->
+                                val isSelected = src.compositeId == currentSource.compositeId && src.streamUrl == currentSource.streamUrl
+                                val label = buildString {
+                                    append(src.serverName)
+                                    if (src.qualityLabel.isNotBlank()) append(" • ").append(src.qualityLabel)
+                                }
+                                val selectQuality = {
+                                    failedUrls = emptySet()
+                                    failedCompositeIds = emptySet()
+                                    isPlaybackExhausted = false
+                                    sameUrlRetryCount = 0
+                                    statusNotice = "Alternando para $label..."
+                                    currentSource = src
+                                    showQualitySheet = false
+                                }
+                                WebplayFocusButton(
+                                    text = if (isSelected) "$label (Ativa)" else label,
+                                    containerColor = if (focusedQIdx == idx || isSelected) AccentRed else BgGraphiteLight,
+                                    onClick = selectQuality,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(qRequesters[idx])
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            when (keyEvent.key) {
+                                                Key.DirectionDown -> {
+                                                    val next = (idx + 1).coerceAtMost(qCount - 1)
+                                                    focusedQIdx = next
+                                                    runCatching { qRequesters[next].requestFocus() }
+                                                    true
+                                                }
+                                                Key.DirectionUp -> {
+                                                    val prev = (idx - 1).coerceAtLeast(0)
+                                                    focusedQIdx = prev
+                                                    runCatching { qRequesters[prev].requestFocus() }
+                                                    true
+                                                }
+                                                Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                                    if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                                        selectQuality()
+                                                    }
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        }
+                                )
                             }
-                            val selectQuality = {
-                                failedUrls = emptySet()
-                                failedCompositeIds = emptySet()
-                                isPlaybackExhausted = false
-                                sameUrlRetryCount = 0
-                                statusNotice = "Alternando para $label..."
-                                currentSource = src
-                                showQualitySheet = false
-                            }
-                            WebplayFocusButton(
-                                text = if (isSelected) "$label (Ativa)" else label,
-                                containerColor = if (isSelected) AccentRed else BgGraphiteLight,
-                                onClick = selectQuality,
+                            val closeIdx = availableQualitySources.size
+                            WebplayFocusOutlinedButton(
+                                text = "Fechar",
+                                onClick = { showQualitySheet = false },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(if (idx == 0) Modifier.focusRequester(qualitySheetFocusRequester) else Modifier)
+                                    .focusRequester(qRequesters[closeIdx])
                                     .onPreviewKeyEvent { keyEvent ->
-                                        val isConfirm = keyEvent.key == Key.Enter ||
-                                            keyEvent.key == Key.DirectionCenter ||
-                                            keyEvent.key == Key.NumPadEnter
-                                        if (isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                            selectQuality()
-                                            true
-                                        } else {
-                                            false
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.key) {
+                                            Key.DirectionUp -> {
+                                                val prev = (closeIdx - 1).coerceAtLeast(0)
+                                                focusedQIdx = prev
+                                                runCatching { qRequesters[prev].requestFocus() }
+                                                true
+                                            }
+                                            Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                                if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                                    showQualitySheet = false
+                                                }
+                                                true
+                                            }
+                                            else -> false
                                         }
                                     }
                             )
                         }
-                        WebplayFocusOutlinedButton(
-                            text = "Fechar",
-                            onClick = { showQualitySheet = false },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onPreviewKeyEvent { keyEvent ->
-                                    val isConfirm = keyEvent.key == Key.Enter ||
-                                        keyEvent.key == Key.DirectionCenter ||
-                                        keyEvent.key == Key.NumPadEnter
-                                    if (isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                        showQualitySheet = false
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                        )
                     }
                 }
             }
         }
 
         if (showAudioSheet) {
+            val aCount = audioTracks.size + 1
+            val aRequesters = remember(aCount) { List(aCount) { FocusRequester() } }
+            var focusedAIdx by remember(showAudioSheet) { mutableStateOf(0) }
+
             LaunchedEffect(showAudioSheet) {
-                delay(60L)
-                runCatching { audioSheetFocusRequester.requestFocus() }
+                delay(80L)
+                runCatching { aRequesters.firstOrNull()?.requestFocus() }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .pointerInput(Unit) { detectTapGestures(onTap = { showAudioSheet = false }) },
-                contentAlignment = Alignment.Center
+
+            Dialog(
+                onDismissRequest = { showAudioSheet = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
             ) {
-                Surface(
-                    color = BgGraphite,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.86f)
-                        .widthIn(max = 460.dp)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showAudioSheet = false }) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        color = BgGraphite,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                        modifier = Modifier
+                            .fillMaxWidth(0.86f)
+                            .widthIn(max = 460.dp)
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     ) {
-                        Text(
-                            text = "Faixa de Áudio",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        audioTracks.forEachIndexed { idx, (trackLabel, override) ->
-                            val isSelected = selectedAudioLabel == trackLabel
-                            val applyAudioTrack = {
-                                selectedAudioLabel = trackLabel
-                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setOverrideForType(override)
-                                    .build()
-                                showAudioSheet = false
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Faixa de Áudio",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            audioTracks.forEachIndexed { idx, (trackLabel, override) ->
+                                val isSelected = selectedAudioLabel == trackLabel
+                                val applyAudioTrack = {
+                                    selectedAudioLabel = trackLabel
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setOverrideForType(override)
+                                        .build()
+                                    showAudioSheet = false
+                                }
+                                WebplayFocusButton(
+                                    text = if (isSelected) "$trackLabel (Ativo)" else trackLabel,
+                                    containerColor = if (focusedAIdx == idx || isSelected) AccentRed else BgGraphiteLight,
+                                    onClick = applyAudioTrack,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(aRequesters[idx])
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            when (keyEvent.key) {
+                                                Key.DirectionDown -> {
+                                                    val next = (idx + 1).coerceAtMost(aCount - 1)
+                                                    focusedAIdx = next
+                                                    runCatching { aRequesters[next].requestFocus() }
+                                                    true
+                                                }
+                                                Key.DirectionUp -> {
+                                                    val prev = (idx - 1).coerceAtLeast(0)
+                                                    focusedAIdx = prev
+                                                    runCatching { aRequesters[prev].requestFocus() }
+                                                    true
+                                                }
+                                                Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                                    if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                                        applyAudioTrack()
+                                                    }
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        }
+                                )
                             }
-                            WebplayFocusButton(
-                                text = if (isSelected) "$trackLabel (Ativo)" else trackLabel,
-                                containerColor = if (isSelected) AccentRed else BgGraphiteLight,
-                                onClick = applyAudioTrack,
+                            val closeAudioIdx = audioTracks.size
+                            WebplayFocusOutlinedButton(
+                                text = "Fechar",
+                                onClick = { showAudioSheet = false },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(if (idx == 0) Modifier.focusRequester(audioSheetFocusRequester) else Modifier)
+                                    .focusRequester(aRequesters[closeAudioIdx])
                                     .onPreviewKeyEvent { keyEvent ->
-                                        val isConfirm = keyEvent.key == Key.Enter ||
-                                            keyEvent.key == Key.DirectionCenter ||
-                                            keyEvent.key == Key.NumPadEnter
-                                        if (isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                            applyAudioTrack()
-                                            true
-                                        } else {
-                                            false
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.key) {
+                                            Key.DirectionUp -> {
+                                                val prev = (closeAudioIdx - 1).coerceAtLeast(0)
+                                                focusedAIdx = prev
+                                                runCatching { aRequesters[prev].requestFocus() }
+                                                true
+                                            }
+                                            Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                                if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                                    showAudioSheet = false
+                                                }
+                                                true
+                                            }
+                                            else -> false
                                         }
                                     }
                             )
                         }
-                        WebplayFocusOutlinedButton(
-                            text = "Fechar",
-                            onClick = { showAudioSheet = false },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onPreviewKeyEvent { keyEvent ->
-                                    val isConfirm = keyEvent.key == Key.Enter ||
-                                        keyEvent.key == Key.DirectionCenter ||
-                                        keyEvent.key == Key.NumPadEnter
-                                    if (isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                        showAudioSheet = false
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                        )
                     }
                 }
             }
