@@ -299,7 +299,14 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         )
                         val epCode = "T${nextEp.seasonNumber}E${nextEp.episodeNumber.toString().padStart(2, '0')}"
                         activePlaybackTitle = "${item.title} • $epCode"
-                        activePlayback = Triple(item, initialSource.copy(streamUrl = nextEp.streamUrl), 0L)
+                        activePlayback = Triple(
+                            item,
+                            initialSource.copy(
+                                streamUrl = nextEp.streamUrl,
+                                qualityLabel = epCode
+                            ),
+                            0L
+                        )
                     }
                 },
                 onSelectServer = viewModel::selectServerFilter,

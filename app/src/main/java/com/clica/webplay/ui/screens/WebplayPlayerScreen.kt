@@ -188,8 +188,21 @@ internal fun WebplayPlayerScreen(
     val activity = remember(context) { context.findActivity() }
     val isLiveChannel = mediaItem.type == MediaType.LIVE_CHANNEL
 
-    var currentSource by remember(mediaItem.compositeId, initialSource.compositeId) {
+    var currentSource by remember(mediaItem.compositeId, initialSource.compositeId, initialSource.streamUrl) {
         mutableStateOf(initialSource)
+    }
+    LaunchedEffect(initialSource.compositeId, initialSource.streamUrl) {
+        currentSource = initialSource
+        failedUrls = emptySet()
+        failedCompositeIds = emptySet()
+        sameUrlRetryCount = 0
+        isPlaybackExhausted = false
+        statusNotice = null
+        dismissedNextEpisodePrompt = false
+        currentPositionMs = startPositionMs
+        lastPositionMs = startPositionMs
+        scrubTargetPositionMs = startPositionMs
+        hasAppliedInitialSeek = false
     }
     var previousWorkingSource by remember(mediaItem.compositeId) {
         mutableStateOf<ContentSourceUiModel?>(null)
