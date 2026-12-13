@@ -1,21 +1,20 @@
 package com.clica.webplay.ui.screens
 
 import android.app.Activity
-import android.net.Uri
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
-import android.text.format.DateUtils
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -104,7 +103,45 @@ import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@Composable
+private fun DialogFocusActionButton(
+    text: String,
+    isPrimary: Boolean,
+    primaryColor: Color = AccentRed,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.07f else 1f, tween(140), label = "dlgBtnScale")
 
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        color = when {
+            isFocused -> primaryColor
+            isPrimary -> primaryColor
+            else -> BgGraphiteLight
+        },
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.5.dp else 1.dp,
+            color = when {
+                isFocused -> Color.White
+                isPrimary -> primaryColor
+                else -> BorderSubtle
+            }
+        ),
+        modifier = Modifier.scale(scale)
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+        )
+    }
+}
 
 @Composable
 internal fun ServersManagementScreen(
@@ -287,7 +324,7 @@ internal fun ServersManagementScreen(
             item(key = "global_sync_banner") {
                 val activeSync = activeSyncEntries.firstOrNull()?.value
                 val bannerTitle = when {
-                    pendingNewServerName != null -> "Adicionando servidor \"${pendingNewServerName}\"..."
+                    pendingNewServerName != null -> "Adicionando servidor "${pendingNewServerName}"..."
                     activeSync != null -> activeSync.stage.ifBlank { "Carregando lista do servidor..." }
                     else -> "Sincronizando catálogo do servidor..."
                 }
@@ -724,25 +761,27 @@ internal fun ServersManagementScreen(
             title = { Text("Remover servidor?", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Deseja excluir \"${target.customName}\" e todos os itens sincronizados dele?",
+                    "Deseja excluir "${target.customName}" e todos os itens sincronizados dele?",
                     color = TextSecondary
                 )
             },
             confirmButton = {
-                Button(
+                DialogFocusActionButton(
+                    text = "Excluir",
+                    isPrimary = true,
+                    primaryColor = StatusOffline,
                     onClick = {
                         onDeleteServer(target)
                         serverToDelete = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusOffline)
-                ) {
-                    Text("Excluir", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { serverToDelete = null }) {
-                    Text("Cancelar", color = TextSecondary)
-                }
+                DialogFocusActionButton(
+                    text = "Cancelar",
+                    isPrimary = false,
+                    onClick = { serverToDelete = null }
+                )
             }
         )
     }
@@ -844,23 +883,25 @@ private fun ServerFormDialog(
             }
         },
         confirmButton = {
-            Button(
+            DialogFocusActionButton(
+                text = "Salvar",
+                isPrimary = true,
+                primaryColor = AccentRed,
                 onClick = {
                     if (name.isBlank() || host.isBlank()) {
                         errorMsg = "Informe pelo menos o nome e a URL do servidor."
                     } else {
                         onSave(name.trim(), host.trim(), user.trim(), pass.trim())
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
-            ) {
-                Text("Salvar", color = Color.White, fontWeight = FontWeight.Bold)
-            }
+                }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = TextSecondary)
-            }
+            DialogFocusActionButton(
+                text = "Cancelar",
+                isPrimary = false,
+                onClick = onDismiss
+            )
         }
     )
 }
