@@ -1084,34 +1084,63 @@ internal fun WebplayPlayerScreen(
 
             Dialog(
                 onDismissRequest = { showQualitySheet = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .pointerInput(Unit) { detectTapGestures(onTap = { showQualitySheet = false }) },
-                    contentAlignment = Alignment.Center
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showQualitySheet = false }) }
+                        .padding(end = 24.dp, top = 64.dp),
+                    contentAlignment = Alignment.TopEnd
                 ) {
                     Surface(
-                        color = BgGraphite,
+                        color = BgGraphite.copy(alpha = 0.96f),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                        border = BorderStroke(1.5.dp, BorderSubtle),
+                        shadowElevation = 14.dp,
                         modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .widthIn(max = 460.dp)
+                            .widthIn(min = 240.dp, max = 320.dp)
                             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Text(
-                                text = "Qualidade / Fonte",
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.HighQuality,
+                                        contentDescription = null,
+                                        tint = AccentRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Qualidade",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Text(
+                                    text = "${availableQualitySources.size} opções",
+                                    color = TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+
                             availableQualitySources.forEachIndexed { idx, src ->
                                 val isSelected = src.compositeId == currentSource.compositeId && src.streamUrl == currentSource.streamUrl
                                 val label = buildString {
@@ -1127,12 +1156,34 @@ internal fun WebplayPlayerScreen(
                                     currentSource = src
                                     showQualitySheet = false
                                 }
-                                WebplayFocusButton(
-                                    text = if (isSelected) "$label (Ativa)" else label,
-                                    containerColor = if (focusedQIdx == idx || isSelected) AccentRed else BgGraphiteLight,
+                                val itemInteraction = remember { MutableInteractionSource() }
+                                val isItemFocused by itemInteraction.collectIsFocusedAsState()
+                                val itemScale by animateFloatAsState(
+                                    if (isItemFocused) 1.03f else 1f,
+                                    tween(120),
+                                    label = "qItemScale"
+                                )
+
+                                Surface(
                                     onClick = selectQuality,
+                                    interactionSource = itemInteraction,
+                                    color = when {
+                                        isItemFocused -> AccentRed
+                                        isSelected -> AccentRed.copy(alpha = 0.24f)
+                                        else -> BgGraphiteLight.copy(alpha = 0.85f)
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(
+                                        width = if (isItemFocused) 2.dp else if (isSelected) 1.2.dp else 1.dp,
+                                        color = when {
+                                            isItemFocused -> Color.White
+                                            isSelected -> AccentRed
+                                            else -> BorderSubtle
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .scale(itemScale)
                                         .focusRequester(qRequesters[idx])
                                         .onPreviewKeyEvent { keyEvent ->
                                             if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -1158,12 +1209,53 @@ internal fun WebplayPlayerScreen(
                                                 else -> false
                                             }
                                         }
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected || isItemFocused) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isSelected) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "ATIVA",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(if (isItemFocused) Color.Black.copy(alpha = 0.28f) else AccentRed)
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
+
                             val closeIdx = availableQualitySources.size
-                            WebplayFocusOutlinedButton(
-                                text = "Fechar",
+                            val closeInteraction = remember { MutableInteractionSource() }
+                            val isCloseFocused by closeInteraction.collectIsFocusedAsState()
+
+                            Surface(
                                 onClick = { showQualitySheet = false },
+                                interactionSource = closeInteraction,
+                                color = if (isCloseFocused) AccentRed else BgGraphiteLight.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(
+                                    width = if (isCloseFocused) 2.dp else 1.dp,
+                                    color = if (isCloseFocused) Color.White else BorderSubtle
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(qRequesters[closeIdx])
@@ -1185,7 +1277,21 @@ internal fun WebplayPlayerScreen(
                                             else -> false
                                         }
                                     }
-                            )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Fechar",
+                                        color = if (isCloseFocused) Color.White else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1204,34 +1310,51 @@ internal fun WebplayPlayerScreen(
 
             Dialog(
                 onDismissRequest = { showAudioSheet = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .pointerInput(Unit) { detectTapGestures(onTap = { showAudioSheet = false }) },
-                    contentAlignment = Alignment.Center
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showAudioSheet = false }) }
+                        .padding(end = 24.dp, top = 64.dp),
+                    contentAlignment = Alignment.TopEnd
                 ) {
                     Surface(
-                        color = BgGraphite,
+                        color = BgGraphite.copy(alpha = 0.96f),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(2.dp, AccentRed.copy(alpha = 0.85f)),
+                        border = BorderStroke(1.5.dp, BorderSubtle),
+                        shadowElevation = 14.dp,
                         modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .widthIn(max = 460.dp)
+                            .widthIn(min = 240.dp, max = 320.dp)
                             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Text(
-                                text = "Faixa de Áudio",
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VolumeUp,
+                                    contentDescription = null,
+                                    tint = AccentRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Áudio",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+
                             audioTracks.forEachIndexed { idx, (trackLabel, override) ->
                                 val isSelected = selectedAudioLabel == trackLabel
                                 val applyAudioTrack = {
@@ -1242,10 +1365,26 @@ internal fun WebplayPlayerScreen(
                                         .build()
                                     showAudioSheet = false
                                 }
-                                WebplayFocusButton(
-                                    text = if (isSelected) "$trackLabel (Ativo)" else trackLabel,
-                                    containerColor = if (focusedAIdx == idx || isSelected) AccentRed else BgGraphiteLight,
+                                val itemInteraction = remember { MutableInteractionSource() }
+                                val isItemFocused by itemInteraction.collectIsFocusedAsState()
+
+                                Surface(
                                     onClick = applyAudioTrack,
+                                    interactionSource = itemInteraction,
+                                    color = when {
+                                        isItemFocused -> AccentRed
+                                        isSelected -> AccentRed.copy(alpha = 0.24f)
+                                        else -> BgGraphiteLight.copy(alpha = 0.85f)
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(
+                                        width = if (isItemFocused) 2.dp else if (isSelected) 1.2.dp else 1.dp,
+                                        color = when {
+                                            isItemFocused -> Color.White
+                                            isSelected -> AccentRed
+                                            else -> BorderSubtle
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(aRequesters[idx])
@@ -1273,12 +1412,53 @@ internal fun WebplayPlayerScreen(
                                                 else -> false
                                             }
                                         }
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = trackLabel,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected || isItemFocused) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isSelected) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "ATIVO",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(if (isItemFocused) Color.Black.copy(alpha = 0.28f) else AccentRed)
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
+
                             val closeAudioIdx = audioTracks.size
-                            WebplayFocusOutlinedButton(
-                                text = "Fechar",
+                            val closeInteraction = remember { MutableInteractionSource() }
+                            val isCloseFocused by closeInteraction.collectIsFocusedAsState()
+
+                            Surface(
                                 onClick = { showAudioSheet = false },
+                                interactionSource = closeInteraction,
+                                color = if (isCloseFocused) AccentRed else BgGraphiteLight.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(
+                                    width = if (isCloseFocused) 2.dp else 1.dp,
+                                    color = if (isCloseFocused) Color.White else BorderSubtle
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(aRequesters[closeAudioIdx])
@@ -1300,7 +1480,21 @@ internal fun WebplayPlayerScreen(
                                             else -> false
                                         }
                                     }
-                            )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Fechar",
+                                        color = if (isCloseFocused) Color.White else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
