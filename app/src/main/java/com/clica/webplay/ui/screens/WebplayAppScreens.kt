@@ -677,6 +677,14 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     }
 
     if (showExitDialog) {
+        val cancelInteraction = remember { MutableInteractionSource() }
+        val isCancelFocused by cancelInteraction.collectIsFocusedAsState()
+        val cancelScale by animateFloatAsState(if (isCancelFocused) 1.08f else 1f, tween(130), label = "exitCancelScale")
+
+        val exitInteraction = remember { MutableInteractionSource() }
+        val isExitFocused by exitInteraction.collectIsFocusedAsState()
+        val exitScale by animateFloatAsState(if (isExitFocused) 1.08f else 1f, tween(130), label = "exitConfirmScale")
+
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             containerColor = BgGraphite,
@@ -694,19 +702,48 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 )
             },
             confirmButton = {
-                Button(
+                Surface(
                     onClick = {
                         showExitDialog = false
                         activity?.finishAffinity()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                    interactionSource = exitInteraction,
+                    color = if (isExitFocused) Color.White else AccentRed,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        width = if (isExitFocused) 3.dp else 1.5.dp,
+                        color = if (isExitFocused) AccentRed else Color.White.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier.scale(exitScale)
                 ) {
-                    Text("Sair", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Sair",
+                        color = if (isExitFocused) AccentRed else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showExitDialog = false }) {
-                    Text("Cancelar", color = TextSecondary)
+                Surface(
+                    onClick = { showExitDialog = false },
+                    interactionSource = cancelInteraction,
+                    color = if (isCancelFocused) Color.White else BgGraphiteLight,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        width = if (isCancelFocused) 3.dp else 1.dp,
+                        color = if (isCancelFocused) AccentRed else BorderSubtle
+                    ),
+                    modifier = Modifier.scale(cancelScale)
+                ) {
+                    Text(
+                        text = "Cancelar",
+                        color = if (isCancelFocused) AccentRed else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
                 }
             }
         )
