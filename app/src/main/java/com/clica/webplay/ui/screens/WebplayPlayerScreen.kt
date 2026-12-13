@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -82,6 +83,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -1048,7 +1050,7 @@ internal fun WebplayPlayerScreen(
                                         }
                                     }
                                     .pointerInput(durationMs, exoPlayer.duration) {
-                                        androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                                        detectHorizontalDragGestures(
                                             onDragStart = { offset ->
                                                 val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
                                                 if (maxDur > 0L) {
