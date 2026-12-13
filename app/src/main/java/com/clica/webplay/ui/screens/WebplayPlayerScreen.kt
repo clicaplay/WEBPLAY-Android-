@@ -83,6 +83,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1022,19 +1023,78 @@ internal fun WebplayPlayerScreen(
                                 )
                             }
 
+                            var timelineWidthPx by remember { mutableLongStateOf(1L) }
+
+                            fun seekFractionToMs(fraction: Float): Long {
+                                val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+                                if (maxDur <= 0L) return 0L
+                                return (maxDur.toFloat() * fraction.coerceIn(0f, 1f)).toLong().coerceIn(0L, maxDur)
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(if (isTimelineFocused || isScrubbingTimeline) 8.dp else 5.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color.White.copy(alpha = 0.24f))
+                                    .height(28.dp)
+                                    .onSizeChanged { size ->
+                                        timelineWidthPx = size.width.coerceAtLeast(1).toLong()
+                                    }
+                                    .pointerInput(durationMs, exoPlayer.duration) {
+                                        detectTapGestures { offset ->
+                                            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+                                            if (maxDur > 0L) {
+                                                val frac = (offset.x / timelineWidthPx.toFloat()).coerceIn(0f, 1f)
+                                                applyScrubPosition(seekFractionToMs(frac))
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(durationMs, exoPlayer.duration) {
+                                        androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                                            onDragStart = { offset ->
+                                                val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+                                                if (maxDur > 0L) {
+                                                    val frac = (offset.x / timelineWidthPx.toFloat()).coerceIn(0f, 1f)
+                                                    isScrubbingTimeline = true
+                                                    scrubTargetPositionMs = seekFractionToMs(frac)
+                                                    showControls = true
+                                                }
+                                            },
+                                            onHorizontalDrag = { change, _ ->
+                                                change.consume()
+                                                val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+                                                if (maxDur > 0L) {
+                                                    val frac = (change.position.x / timelineWidthPx.toFloat()).coerceIn(0f, 1f)
+                                                    isScrubbingTimeline = true
+                                                    scrubTargetPositionMs = seekFractionToMs(frac)
+                                                    showControls = true
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (isScrubbingTimeline) {
+                                                    applyScrubPosition(scrubTargetPositionMs)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                isScrubbingTimeline = false
+                                                scrubTargetPositionMs = currentPositionMs
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.CenterStart
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(progressFraction)
-                                        .fillMaxHeight()
-                                        .background(AccentRed)
-                                )
+                                        .fillMaxWidth()
+                                        .height(if (isTimelineFocused || isScrubbingTimeline) 9.dp else 6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.White.copy(alpha = 0.24f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(progressFraction)
+                                            .fillMaxHeight()
+                                            .background(AccentRed)
+                                    )
+                                }
                             }
                         }
 
