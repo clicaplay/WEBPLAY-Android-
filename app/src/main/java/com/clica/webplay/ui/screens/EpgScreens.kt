@@ -1,5 +1,7 @@
 package com.clica.webplay.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,7 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +58,105 @@ private val EpgTextSecondary = Color(0xFFB3B3BC)
 private val EpgBorder = Color(0xFF2A2A34)
 private val EpgOnline = Color(0xFF22C55E)
 private val EpgOffline = Color(0xFFEF4444)
+
+@Composable
+private fun EpgFocusActionButton(
+    text: String,
+    isPrimary: Boolean,
+    primaryColor: Color = EpgAccentRed,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused && enabled) 1.06f else 1f, tween(130), label = "epgBtnScale")
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        color = when {
+            !enabled -> EpgBgElevated.copy(alpha = 0.5f)
+            isFocused -> primaryColor
+            isPrimary -> primaryColor
+            else -> EpgBgElevated
+        },
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.5.dp else 1.dp,
+            color = when {
+                !enabled -> EpgBorder.copy(alpha = 0.4f)
+                isFocused -> Color.White
+                isPrimary -> primaryColor
+                else -> EpgBorder
+            }
+        ),
+        modifier = modifier.scale(scale)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                text = text,
+                color = if (enabled) Color.White else EpgTextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpgFocusIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.12f else 1f, tween(130), label = "epgIconScale")
+
+    IconButton(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(34.dp)
+            .scale(scale)
+            .background(
+                if (isFocused) EpgAccentRed else Color.Transparent,
+                CircleShape
+            )
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = if (isFocused) Color.White else Color.Transparent,
+                shape = CircleShape
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) Color.White else tint,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
 
 /**
  * Tela completa "GUIA TV" (EPG) com lista vertical de canais e grade horizontal por horário.
@@ -160,13 +263,13 @@ fun EpgGuideScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = if (isOverlayMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Voltar",
-                        tint = Color.White
-                    )
-                }
+                EpgFocusIconButton(
+                    icon = if (isOverlayMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Voltar",
+                    tint = Color.White,
+                    onClick = onBack
+                )
+                Spacer(Modifier.width(6.dp))
                 Column {
                     Text(
                         text = if (isOverlayMode) "GUIA TV (AO VIVO)" else "GUIA DE PROGRAMAÇÃO",
@@ -183,25 +286,13 @@ fun EpgGuideScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(
-                    onClick = { viewModel.syncAllEpgSources() },
+                EpgFocusActionButton(
+                    text = if (epgSyncState.isSyncing) "Atualizando..." else "Atualizar EPG",
+                    isPrimary = false,
+                    icon = Icons.Default.Refresh,
                     enabled = !epgSyncState.isSyncing,
-                    border = BorderStroke(1.dp, EpgBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Atualizar EPG",
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (epgSyncState.isSyncing) "Atualizando..." else "Atualizar EPG",
-                        color = Color.White,
-                        fontSize = 11.sp
-                    )
-                }
+                    onClick = { viewModel.syncAllEpgSources() }
+                )
             }
         }
 
@@ -439,22 +530,22 @@ fun EpgGuideScreen(
                 }
             },
             confirmButton = {
-                Button(
+                EpgFocusActionButton(
+                    text = "Assistir Canal",
+                    isPrimary = true,
+                    icon = Icons.Default.PlayArrow,
                     onClick = {
                         selectedProgramDetail = null
                         onPlayChannel(ch)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EpgAccentRed)
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Assistir Canal", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { selectedProgramDetail = null }) {
-                    Text("Fechar", color = EpgTextSecondary)
-                }
+                EpgFocusActionButton(
+                    text = "Fechar",
+                    isPrimary = false,
+                    onClick = { selectedProgramDetail = null }
+                )
             }
         )
     }
@@ -493,8 +584,8 @@ private fun EpgChannelTimelineRow(
                 .fillMaxHeight()
                 .background(if (chFocused) EpgAccentRed.copy(alpha = 0.28f) else EpgBgSurface)
                 .border(
-                    width = if (chFocused) 1.5.dp else 0.5.dp,
-                    color = if (chFocused) EpgAccentRed else EpgBorder
+                    width = if (chFocused) 2.dp else 0.5.dp,
+                    color = if (chFocused) Color.White else EpgBorder
                 )
                 .clickable(interactionSource = chInteraction, indication = null, onClick = onChannelClick)
                 .padding(horizontal = 8.dp),
@@ -591,7 +682,7 @@ private fun EpgChannelTimelineRow(
                                         }
                                     )
                                     .border(
-                                        width = if (pFocused || isCurrent) 1.5.dp else 0.7.dp,
+                                        width = if (pFocused) 2.dp else if (isCurrent) 1.5.dp else 0.7.dp,
                                         color = when {
                                             pFocused -> Color.White
                                             isCurrent -> EpgAccentRed
@@ -707,34 +798,24 @@ fun EpgSettingsSection(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = onSyncAllEpg,
+                    EpgFocusActionButton(
+                        text = if (epgSyncState.isSyncing) "Atualizando..." else "Atualizar EPG",
+                        isPrimary = false,
                         enabled = !epgSyncState.isSyncing && epgSources.isNotEmpty(),
-                        border = BorderStroke(1.dp, EpgBorder),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = if (epgSyncState.isSyncing) "Atualizando..." else "Atualizar EPG",
-                            color = Color.White,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Button(
+                        onClick = onSyncAllEpg
+                    )
+                    EpgFocusActionButton(
+                        text = "Nova URL",
+                        isPrimary = true,
+                        icon = Icons.Default.Add,
                         onClick = {
                             editingSource = null
                             onClearTestResult()
                             showFormDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = EpgAccentRed),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("Nova URL", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
+                        }
+                    )
                 }
             }
-
 
             Spacer(Modifier.height(10.dp))
             Text(
@@ -799,15 +880,12 @@ fun EpgSettingsSection(
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(serversWithoutAutoEpg, key = { "auto_epg_${it.id}" }) { srv ->
-                        OutlinedButton(
-                            onClick = { onAddAutoServerEpg(srv) },
-                            border = BorderStroke(1.dp, EpgAccentRed.copy(alpha = 0.6f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = EpgAccentRed, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Usar EPG do servidor ${srv.customName}", color = Color.White, fontSize = 11.sp)
-                        }
+                        EpgFocusActionButton(
+                            text = "Usar EPG do servidor ${srv.customName}",
+                            isPrimary = false,
+                            icon = Icons.Default.AutoFixHigh,
+                            onClick = { onAddAutoServerEpg(srv) }
+                        )
                     }
                 }
             }
@@ -889,36 +967,30 @@ fun EpgSettingsSection(
                                 )
 
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = { onSyncSource(src.id) },
-                                        border = BorderStroke(1.dp, EpgBorder),
-                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp)
-                                    ) {
-                                        Text("Atualizar", color = Color.White, fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    EpgFocusActionButton(
+                                        text = "Atualizar",
+                                        isPrimary = false,
+                                        onClick = { onSyncSource(src.id) }
+                                    )
+                                    EpgFocusActionButton(
+                                        text = "Editar",
+                                        isPrimary = false,
                                         onClick = {
                                             editingSource = src
                                             onClearTestResult()
                                             showFormDialog = true
-                                        },
-                                        border = BorderStroke(1.dp, EpgBorder),
-                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp)
-                                    ) {
-                                        Text("Editar", color = Color.White, fontSize = 11.sp)
-                                    }
-                                    IconButton(
-                                        onClick = { sourceToDelete = src },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "Excluir EPG",
-                                            tint = EpgOffline,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                        }
+                                    )
+                                    EpgFocusIconButton(
+                                        icon = Icons.Default.Delete,
+                                        contentDescription = "Excluir EPG",
+                                        tint = EpgOffline,
+                                        onClick = { sourceToDelete = src }
+                                    )
                                 }
                             }
                         }
@@ -961,20 +1033,22 @@ fun EpgSettingsSection(
                 )
             },
             confirmButton = {
-                Button(
+                EpgFocusActionButton(
+                    text = "Excluir",
+                    isPrimary = true,
+                    primaryColor = EpgOffline,
                     onClick = {
                         onDeleteSource(target.id)
                         sourceToDelete = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EpgOffline)
-                ) {
-                    Text("Excluir", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { sourceToDelete = null }) {
-                    Text("Cancelar", color = EpgTextSecondary)
-                }
+                EpgFocusActionButton(
+                    text = "Cancelar",
+                    isPrimary = false,
+                    onClick = { sourceToDelete = null }
+                )
             }
         )
     }
@@ -1061,16 +1135,14 @@ private fun EpgSourceFormDialog(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = { onTestUrl(url.trim()) },
+                EpgFocusActionButton(
+                    text = "Testar Conexão XMLTV",
+                    isPrimary = false,
+                    icon = Icons.Default.WifiTethering,
                     enabled = url.isNotBlank(),
-                    border = BorderStroke(1.dp, EpgBorder),
+                    onClick = { onTestUrl(url.trim()) },
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.WifiTethering, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Testar Conexão XMLTV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+                )
 
                 if (testResult != null) {
                     Text(
@@ -1085,23 +1157,24 @@ private fun EpgSourceFormDialog(
             }
         },
         confirmButton = {
-            Button(
+            EpgFocusActionButton(
+                text = "Salvar e Atualizar",
+                isPrimary = true,
                 onClick = {
                     if (name.isBlank() || url.isBlank()) {
                         errorMsg = "Informe o nome e a URL XMLTV."
                     } else {
                         onSave(name.trim(), url.trim(), selectedServerId)
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = EpgAccentRed)
-            ) {
-                Text("Salvar e Atualizar", color = Color.White, fontWeight = FontWeight.Bold)
-            }
+                }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = EpgTextSecondary)
-            }
+            EpgFocusActionButton(
+                text = "Cancelar",
+                isPrimary = false,
+                onClick = onDismiss
+            )
         }
     )
 }
@@ -1114,11 +1187,13 @@ private fun EpgPillButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(130), label = "epgPillScale")
     Surface(
         modifier = Modifier
+            .scale(scale)
             .clip(RoundedCornerShape(18.dp))
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = when {
                     isFocused -> Color.White
                     selected -> EpgAccentRed
@@ -1127,7 +1202,11 @@ private fun EpgPillButton(
                 shape = RoundedCornerShape(18.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        color = if (selected) EpgAccentRed else EpgBgElevated,
+        color = when {
+            isFocused -> EpgAccentRed
+            selected -> EpgAccentRed
+            else -> EpgBgElevated
+        },
         shape = RoundedCornerShape(18.dp)
     ) {
         Text(
