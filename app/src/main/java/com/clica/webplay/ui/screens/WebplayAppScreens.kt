@@ -225,15 +225,49 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val seriesCache by viewModel.seriesInfoCache.collectAsState()
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
 
-            val nextSeriesEpisode = remember(item.compositeId, initialSource.serverId, initialSource.streamUrl, seriesCache) {
+            val seriesInfoEntry = remember(item.compositeId, initialSource.serverId, item.remoteStreamId, seriesCache) {
                 if (item.type != MediaType.SERIES) null
+                else seriesCache["${initialSource.serverId}_${item.remoteStreamId}"]?.data
+            }
+            val orderedSeriesEpisodes = remember(seriesInfoEntry) {
+                seriesInfoEntry?.seasons.orEmpty()
+                    .sortedBy { it.seasonNumber }
+                    .flatMap { season -> season.episodes.sortedBy { it.episodeNumber } }
+            }
+            var currentSeriesEpisode by remember(item.compositeId, initialSource.streamUrl, orderedSeriesEpisodes) {
+                mutableStateOf(
+                    orderedSeriesEpisodes.firstOrNull { it.streamUrl == initialSource.streamUrl }
+                )
+            }
+            LaunchedEffect(orderedSeriesEpisodes, initialSource.streamUrl) {
+                if (item.type == MediaType.SERIES && orderedSeriesEpisodes.isNotEmpty()) {
+                    val matched = orderedSeriesEpisodes.firstOrNull { it.streamUrl == initialSource.streamUrl }
+                    if (matched != null) {
+                        currentSeriesEpisode = matched
+                    }
+                }
+            }
+            val nextSeriesEpisode = remember(item.type, orderedSeriesEpisodes, currentSeriesEpisode, initialSource.streamUrl) {
+                if (item.type != MediaType.SERIES || orderedSeriesEpisodes.isEmpty()) null
                 else {
-                    val key = "${initialSource.serverId}_${item.remoteStreamId}"
-                    val allEps = seriesCache[key]?.data?.seasons.orEmpty()
-                        .sortedBy { it.seasonNumber }
-                        .flatMap { season -> season.episodes.sortedBy { it.episodeNumber } }
-                    val curIdx = allEps.indexOfFirst { it.streamUrl == initialSource.streamUrl }
-                    if (curIdx >= 0) allEps.getOrNull(curIdx + 1) else null
+                    val curEp = currentSeriesEpisode
+                    val curIdx = if (curEp != null) {
+                        orderedSeriesEpisodes.indexOfFirst {
+                            it.seasonNumber == curEp.seasonNumber &&
+                                it.episodeNumber == curEp.episodeNumber &&
+                                it.streamUrl == curEp.streamUrl
+                        }.takeIf { it >= 0 } ?: orderedSeriesEpisodes.indexOfFirst { it.streamUrl == curEp.streamUrl }
+                    } else {
+                        orderedSeriesEpisodes.indexOfFirst { it.streamUrl == initialSource.streamUrl }
+                    }
+                    if (curIdx >= 0) {
+                        orderedSeriesEpisodes.drop(curIdx + 1).firstOrNull { nextCandidate ->
+                            !(nextCandidate.seasonNumber == orderedSeriesEpisodes[curIdx].seasonNumber &&
+                                nextCandidate.episodeNumber == orderedSeriesEpisodes[curIdx].episodeNumber)
+                        }
+                    } else {
+                        null
+                    }
                 }
             }
             val nextEpLabel = nextSeriesEpisode?.let { ep ->
@@ -254,6 +288,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 nextEpisodeLabel = nextEpLabel,
                 onPlayNextEpisode = nextSeriesEpisode?.let { nextEp ->
                     {
+                        currentSeriesEpisode = nextEp
                         viewModel.registerEpisodeContext(
                             item = item,
                             seasonNumber = nextEp.seasonNumber,
