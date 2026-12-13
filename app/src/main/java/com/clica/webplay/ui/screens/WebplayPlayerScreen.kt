@@ -1066,5 +1066,122 @@ internal fun WebplayPlayerScreen(
                 }
             }
         }
+
+        if (showQualitySheet) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable { showQualitySheet = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = BgGraphite,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .widthIn(max = 460.dp)
+                        .clickable(enabled = false) {}
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Qualidade / Fonte",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        availableQualitySources.forEach { src ->
+                            val isSelected = src.compositeId == currentSource.compositeId && src.streamUrl == currentSource.streamUrl
+                            val label = buildString {
+                                append(src.serverName)
+                                if (src.qualityLabel.isNotBlank()) append(" • ").append(src.qualityLabel)
+                            }
+                            WebplayFocusButton(
+                                text = if (isSelected) "$label (Ativa)" else label,
+                                containerColor = if (isSelected) AccentRed else BgGraphiteLight,
+                                onClick = {
+                                    currentSource = src
+                                    showQualitySheet = false
+                                }
+                            )
+                        }
+                        WebplayFocusOutlinedButton(
+                            text = "Fechar",
+                            onClick = { showQualitySheet = false }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showAudioSheet) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable { showAudioSheet = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = BgGraphite,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .widthIn(max = 460.dp)
+                        .clickable(enabled = false) {}
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Faixa de Áudio",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        audioTracks.forEach { (trackLabel, override) ->
+                            val isSelected = selectedAudioLabel == trackLabel
+                            WebplayFocusButton(
+                                text = if (isSelected) "$trackLabel (Ativo)" else trackLabel,
+                                containerColor = if (isSelected) AccentRed else BgGraphiteLight,
+                                onClick = {
+                                    selectedAudioLabel = trackLabel
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setOverrideForType(override)
+                                        .build()
+                                    showAudioSheet = false
+                                }
+                            )
+                        }
+                        WebplayFocusOutlinedButton(
+                            text = "Fechar",
+                            onClick = { showAudioSheet = false }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showEpgOverlay && isLiveChannel) {
+            EpgGuideScreen(
+                viewModel = viewModel,
+                servers = servers,
+                selectedServerId = selectedServerId,
+                isOverlayMode = true,
+                onSelectServer = onSelectServer,
+                onPlayChannel = { nextCh ->
+                    showEpgOverlay = false
+                    onSwitchChannel(nextCh)
+                },
+                onBack = { showEpgOverlay = false }
+            )
+        }
     }
 }
