@@ -191,19 +191,6 @@ internal fun WebplayPlayerScreen(
     var currentSource by remember(mediaItem.compositeId, initialSource.compositeId, initialSource.streamUrl) {
         mutableStateOf(initialSource)
     }
-    LaunchedEffect(initialSource.compositeId, initialSource.streamUrl) {
-        currentSource = initialSource
-        failedUrls = emptySet()
-        failedCompositeIds = emptySet()
-        sameUrlRetryCount = 0
-        isPlaybackExhausted = false
-        statusNotice = null
-        dismissedNextEpisodePrompt = false
-        currentPositionMs = startPositionMs
-        lastPositionMs = startPositionMs
-        scrubTargetPositionMs = startPositionMs
-        hasAppliedInitialSeek = false
-    }
     var previousWorkingSource by remember(mediaItem.compositeId) {
         mutableStateOf<ContentSourceUiModel?>(null)
     }
@@ -256,6 +243,20 @@ internal fun WebplayPlayerScreen(
     }
     var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
     var selectedAudioLabel by remember { mutableStateOf("Padrão") }
+
+    LaunchedEffect(initialSource.compositeId, initialSource.streamUrl) {
+        currentSource = initialSource
+        failedUrls = emptySet()
+        failedCompositeIds = emptySet()
+        sameUrlRetryCount = 0
+        isPlaybackExhausted = false
+        statusNotice = null
+        dismissedNextEpisodePrompt = false
+        currentPositionMs = startPositionMs
+        lastPositionMs = startPositionMs
+        scrubTargetPositionMs = startPositionMs
+        hasAppliedInitialSeek = false
+    }
 
     val timelineFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
