@@ -241,17 +241,17 @@ class WebplayMainViewModel(
         val recentFlow = if (isLiveOnly) {
             flowOf(if (hasValidCache) cachedHomeRecent else emptyList())
         } else {
-            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 15, effectiveHideAdult)
+            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 20, effectiveHideAdult)
         }
         val moviesFlow = if (isLiveOnly || params.mediaType == MediaType.SERIES) {
             flowOf(if (hasValidCache) cachedHomeMovies else emptyList())
         } else {
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 10, effectiveHideAdult)
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult)
         }
         val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
             flowOf(if (hasValidCache) cachedHomeSeries else emptyList())
         } else {
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 15, effectiveHideAdult)
+            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 20, effectiveHideAdult)
         }
         val snapKey = "${params.serverId}_${params.mediaType?.name}_$effectiveHideAdult"
         val prevSnap = sectionSnapshotCache[snapKey]
@@ -730,16 +730,24 @@ class WebplayMainViewModel(
         _categoryPreviews.value = emptyMap()
     }
 
+    private val categoryPreviewTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val categoryPreviewTtlMs = 10 * 60 * 1000L
+
     fun loadCategoryPreviewIfNeeded(category: String, serverId: Long?, type: MediaType?) {
         val hideAdult = parentalState.value.isLocked || type == null
         val key = "${category}_${serverId}_${type?.name}_$hideAdult"
-        if (_categoryPreviews.value.containsKey(key)) return
+        val now = System.currentTimeMillis()
+        val cachedAt = categoryPreviewTimestamps[key]
+        if (_categoryPreviews.value.containsKey(key) && cachedAt != null && (now - cachedAt) < categoryPreviewTtlMs) {
+            return
+        }
         viewModelScope.launch {
-            val items = repository.mediaDao.getCategoryPreview(category, serverId, type, hideAdult, 15)
+            val items = repository.mediaDao.getCategoryPreview(category, serverId, type, hideAdult, 20)
+            categoryPreviewTimestamps[key] = System.currentTimeMillis()
             val current = _categoryPreviews.value
-            val limit = maxPreviewCacheSize
+            val limit = maxOf(maxPreviewCacheSize, 24)
             val trimmed = if (current.size >= limit) {
-                current.entries.drop((current.size - limit + 4).coerceAtLeast(1)).associate { it.key to it.value }
+                current.entries.drop((current.size - limit + 6).coerceAtLeast(1)).associate { it.key to it.value }
             } else {
                 current
             }
