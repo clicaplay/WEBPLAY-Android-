@@ -193,21 +193,29 @@ internal fun StreamingHomeScreen(
     val baseHeroSeed = remember { (System.currentTimeMillis() / 1000L).toInt() }
     val candidateFeatured = remember(section, safeRecentItems, safePopularMovies, safeFeaturedSeries, baseHeroSeed) {
         val candidates = when (section) {
+            NavSection.MOVIES -> {
+                safePopularMovies.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE }
+                    .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE } }
+            }
             NavSection.SERIES -> {
-                safeFeaturedSeries.filter { !it.posterUrl.isNullOrBlank() }
+                safeFeaturedSeries.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.SERIES }
                     .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.SERIES } }
             }
             else -> {
-                safePopularMovies.filter { !it.posterUrl.isNullOrBlank() }
-                    .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type == MediaType.MOVIE } }
+                safePopularMovies.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL }
+                    .ifEmpty { safeFeaturedSeries.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL } }
                     .ifEmpty { safeRecentItems.filter { !it.posterUrl.isNullOrBlank() && it.type != MediaType.LIVE_CHANNEL } }
             }
         }
         if (candidates.isNotEmpty()) {
-            val pool = candidates.take(10)
+            val pool = candidates.take(20)
             pool[kotlin.math.abs(baseHeroSeed + section.ordinal) % pool.size]
         } else {
-            safePopularMovies.firstOrNull() ?: safeRecentItems.firstOrNull()
+            when (section) {
+                NavSection.MOVIES -> safePopularMovies.firstOrNull()
+                NavSection.SERIES -> safeFeaturedSeries.firstOrNull()
+                else -> safePopularMovies.firstOrNull() ?: safeFeaturedSeries.firstOrNull() ?: safeRecentItems.firstOrNull()
+            }
         }
     }
     LaunchedEffect(section, candidateFeatured?.compositeId) {
@@ -815,7 +823,7 @@ private fun SectionCarousel(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(items, key = { "${title}_${it.compositeId}" }) { item ->
+            items(items.take(20), key = { "${title}_${it.compositeId}" }) { item ->
                 PosterMediaCard(item = item, onClick = { onOpenItem(item) })
             }
         }
@@ -860,7 +868,7 @@ private fun CategoryPreviewRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(items, key = { "prev_${categoryName}_${it.compositeId}" }) { item ->
+            items(items.take(20), key = { "prev_${categoryName}_${it.compositeId}" }) { item ->
                 PosterMediaCard(item = item, onClick = { onOpenItem(item) })
             }
         }
