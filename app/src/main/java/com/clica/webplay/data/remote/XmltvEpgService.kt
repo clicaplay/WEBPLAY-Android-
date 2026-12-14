@@ -324,28 +324,71 @@ class XmltvEpgService {
         }
     }
 
+    private fun isCertificateFailure(throwable: Throwable): Boolean {
+        var cur: Throwable? = throwable
+        while (cur != null) {
+            if (cur is javax.net.ssl.SSLHandshakeException ||
+                cur is javax.net.ssl.SSLPeerUnverifiedException ||
+                cur is java.security.cert.CertPathValidatorException ||
+                cur is java.security.cert.CertificateException
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
     private fun openWithFallback(urlStr: String, readTimeoutMs: Int): HttpURLConnection {
         val agents = listOf(
             "IPTVSmartersPro",
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         )
+        val isHttpsTarget = URL(urlStr).protocol.equals("https", ignoreCase = true)
+        val allowCertFallback = isHttpsTarget && !IptvApiService.isOfficialCentralHost(urlStr)
+        var useCertFallback = false
+
         var lastConn: HttpURLConnection? = null
+        var lastError: Throwable? = null
+
         for (ua in agents) {
-            val conn = openFollowingRedirects(urlStr, ua, 5, readTimeoutMs)
-            if (conn.responseCode in 200..299) return conn
-            lastConn?.disconnect()
-            lastConn = conn
+            try {
+                val conn = openFollowingRedirects(urlStr, ua, 5, readTimeoutMs, allowInsecureCert = useCertFallback)
+                if (conn.responseCode in 200..299) return conn
+                lastConn?.disconnect()
+                lastConn = conn
+            } catch (e: Throwable) {
+                lastError = e
+                if (allowCertFallback && !useCertFallback && isCertificateFailure(e)) {
+                    useCertFallback = true
+                    try {
+                        val conn = openFollowingRedirects(urlStr, ua, 5, readTimeoutMs, allowInsecureCert = true)
+                        if (conn.responseCode in 200..299) return conn
+                        lastConn?.disconnect()
+                        lastConn = conn
+                        continue
+                    } catch (e2: Throwable) {
+                        lastError = e2
+                    }
+                }
+            }
         }
-        return lastConn ?: throw IllegalStateException("Não foi possível abrir conexão EPG.")
+        if (lastConn != null) return lastConn
+        throw (lastError as? Exception) ?: IllegalStateException("Não foi possível abrir conexão EPG.")
     }
 
     private fun openFollowingRedirects(
         urlStr: String,
         userAgent: String,
         redirectsLeft: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        allowInsecureCert: Boolean = false
     ): HttpURLConnection {
         val url = URL(urlStr)
+        val scheme = url.protocol.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            throw IllegalArgumentException("Protocolo não suportado: $scheme")
+        }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = readTimeoutMs
@@ -354,7 +397,7 @@ class XmltvEpgService {
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "application/xml, text/xml, application/gzip, */*")
         }
-        if (conn is HttpsURLConnection) {
+        if (conn is HttpsURLConnection && allowInsecureCert && !IptvApiService.isOfficialCentralHost(urlStr)) {
             conn.sslSocketFactory = trustAllSocketFactory
             conn.setHostnameVerifier { _, _ -> true }
         }
@@ -363,8 +406,15 @@ class XmltvEpgService {
             val location = conn.getHeaderField("Location")
             conn.disconnect()
             if (!location.isNullOrBlank()) {
-                val resolved = URL(url, location).toString()
-                return openFollowingRedirects(resolved, userAgent, redirectsLeft - 1, readTimeoutMs)
+                val resolvedUrl = URL(url, location)
+                val nextScheme = resolvedUrl.protocol.lowercase()
+                if (nextScheme != "http" && nextScheme != "https") {
+                    throw IllegalArgumentException("Redirecionamento para protocolo inválido: $nextScheme")
+                }
+                val nextAllowFallback = allowInsecureCert &&
+                    resolvedUrl.protocol.equals("https", ignoreCase = true) &&
+                    !IptvApiService.isOfficialCentralHost(resolvedUrl.toString())
+                return openFollowingRedirects(resolvedUrl.toString(), userAgent, redirectsLeft - 1, readTimeoutMs, nextAllowFallback)
             }
         }
         return conn
