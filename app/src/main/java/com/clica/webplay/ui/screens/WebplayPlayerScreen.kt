@@ -248,14 +248,13 @@ internal fun WebplayPlayerScreen(
         currentSource = initialSource
         failedUrls = emptySet()
         failedCompositeIds = emptySet()
-        sameUrlRetryCount = 0
-        isPlaybackExhausted = false
         statusNotice = null
         dismissedNextEpisodePrompt = false
         currentPositionMs = startPositionMs
         lastPositionMs = startPositionMs
         scrubTargetPositionMs = startPositionMs
         hasAppliedInitialSeek = false
+        reloadTrigger++
     }
 
     val timelineFocusRequester = remember { FocusRequester() }
@@ -545,6 +544,7 @@ internal fun WebplayPlayerScreen(
         if (url.isNotEmpty()) {
             isBuffering = true
             isPlaybackExhausted = false
+            sameUrlRetryCount = 0
             hasAppliedInitialSeek = false
             WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
