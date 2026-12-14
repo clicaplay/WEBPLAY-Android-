@@ -254,7 +254,6 @@ internal fun WebplayPlayerScreen(
         lastPositionMs = startPositionMs
         scrubTargetPositionMs = startPositionMs
         hasAppliedInitialSeek = false
-        reloadTrigger++
     }
 
     val timelineFocusRequester = remember { FocusRequester() }
