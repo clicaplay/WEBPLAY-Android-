@@ -634,8 +634,23 @@ internal fun WebplayPlayerScreen(
         }
     }
 
+    val showNextEpisodeBanner = !isLiveChannel &&
+        onPlayNextEpisode != null &&
+        !dismissedNextEpisodePrompt &&
+        durationMs > 15_000L &&
+        (durationMs - currentPositionMs) in 1L..25_000L
+
+    val nextEpisodeFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(showNextEpisodeBanner) {
+        if (showNextEpisodeBanner) {
+            delay(80L)
+            runCatching { nextEpisodeFocusRequester.requestFocus() }
+        }
+    }
+
     // Intercepta teclas de avanço/retrocesso e D-pad quando os controles estão ocultos em VOD
-    DisposableEffect(isLiveChannel, isScrubbingTimeline, showControls) {
+    DisposableEffect(isLiveChannel, isScrubbingTimeline, showControls, showNextEpisodeBanner) {
         WebplayRemoteKeyDispatcher.setHandler { ev ->
             if (ev.action != AndroidKeyEvent.ACTION_DOWN) return@setHandler false
             when (ev.keyCode) {
@@ -654,13 +669,13 @@ internal fun WebplayPlayerScreen(
                     } else false
                 }
                 AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!isLiveChannel && !showControls) {
+                    if (!isLiveChannel && !showControls && !showNextEpisodeBanner) {
                         stepTimelineBy(10_000L)
                         true
                     } else false
                 }
                 AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!isLiveChannel && !showControls) {
+                    if (!isLiveChannel && !showControls && !showNextEpisodeBanner) {
                         stepTimelineBy(-10_000L)
                         true
                     } else false
@@ -670,6 +685,8 @@ internal fun WebplayPlayerScreen(
                     if (isScrubbingTimeline) {
                         applyScrubPosition(scrubTargetPositionMs)
                         true
+                    } else if (showNextEpisodeBanner) {
+                        false
                     } else if (!showControls) {
                         showControls = true
                         true
@@ -687,12 +704,6 @@ internal fun WebplayPlayerScreen(
     val progressFraction = if (durationMs > 0L) {
         (effectivePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-
-    val showNextEpisodeBanner = !isLiveChannel &&
-        onPlayNextEpisode != null &&
-        !dismissedNextEpisodePrompt &&
-        durationMs > 15_000L &&
-        (durationMs - currentPositionMs) in 1L..25_000L
 
     Box(
         modifier = Modifier
@@ -806,7 +817,8 @@ internal fun WebplayPlayerScreen(
                     WebplayFocusButton(
                         text = "Assistir agora",
                         icon = Icons.Default.SkipNext,
-                        onClick = onPlayNextEpisode
+                        onClick = onPlayNextEpisode,
+                        modifier = Modifier.focusRequester(nextEpisodeFocusRequester)
                     )
                     WebplayFocusOutlinedButton(
                         text = "Fechar",
