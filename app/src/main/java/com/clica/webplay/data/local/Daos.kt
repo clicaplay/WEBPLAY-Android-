@@ -126,6 +126,25 @@ interface MediaDao {
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
           AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND m.type = :type
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
+        ORDER BY
+            CASE WHEN m.posterUrl IS NOT NULL AND m.posterUrl != '' THEN 0 ELSE 1 END,
+            CASE WHEN m.tmdbId IS NOT NULL AND m.tmdbId != '' THEN 0 ELSE 1 END,
+            m.rowid ASC
+        LIMIT :limit
+    """)
+    fun observeFeaturedItems(selectedServerId: Long?, type: MediaType, limit: Int, hideAdult: Boolean): Flow<List<MediaItemEntity>>
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
           AND m.category = :category
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
