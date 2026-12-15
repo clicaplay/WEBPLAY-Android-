@@ -123,7 +123,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
 
     var currentSection by remember { mutableStateOf(NavSection.HOME) }
     var sectionFocusNonce by remember { mutableStateOf(0) }
-    var homeTabFocusNonce by remember { mutableStateOf(0) }
+    var homeTabFocusNonce by remember { mutableStateOf(1) }
     val homeNavFocusRequester = remember { FocusRequester() }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
