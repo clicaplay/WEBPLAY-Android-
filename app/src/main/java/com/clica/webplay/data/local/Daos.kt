@@ -132,8 +132,11 @@ interface MediaDao {
             WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
             ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
         END
+        HAVING m.rating = MAX(m.rating)
         ORDER BY
             CASE WHEN m.posterUrl IS NOT NULL AND m.posterUrl != '' THEN 0 ELSE 1 END,
+            CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
+            m.rating DESC,
             CASE WHEN m.tmdbId IS NOT NULL AND m.tmdbId != '' THEN 0 ELSE 1 END,
             m.rowid ASC
         LIMIT :limit
@@ -232,6 +235,36 @@ interface MediaDao {
         LIMIT :limit OFFSET :offset
     """)
     suspend fun getCategoryPageRecent(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        hideAdult: Boolean,
+        limit: Int,
+        offset: Int
+    ): List<MediaItemEntity>
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
+        HAVING m.rating = MAX(m.rating)
+        ORDER BY
+            CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
+            m.rating DESC,
+            m.title ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getCategoryPageTopRated(
         category: String,
         selectedServerId: Long?,
         type: MediaType?,
