@@ -15,6 +15,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.Coil
+import coil.request.ImageRequest
 import com.clica.webplay.data.util.WebplayImageLoader
 import com.clica.webplay.data.util.WebplayPerfMonitor
 import com.clica.webplay.ui.screens.IntroSplashScreen
@@ -117,6 +119,24 @@ class MainActivity : ComponentActivity() {
                 )
                 activeViewModel = vm
                 val sessionState by vm.sessionState.collectAsState()
+                val uiState by vm.uiState.collectAsState()
+
+                LaunchedEffect(showIntro, sessionState.isAuthenticated, uiState.recentItems) {
+                    if (showIntro && sessionState.isAuthenticated && uiState.recentItems.isNotEmpty()) {
+                        val imageLoader = Coil.imageLoader(applicationContext)
+                        uiState.recentItems
+                            .mapNotNull { it.posterUrl?.takeIf { url -> url.isNotBlank() } }
+                            .distinct()
+                            .take(12)
+                            .forEach { url ->
+                                val request = ImageRequest.Builder(applicationContext)
+                                    .data(url)
+                                    .size(300, 450)
+                                    .build()
+                                imageLoader.enqueue(request)
+                            }
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     WebplayPerfMonitor.markFirstFrameReady(applicationContext)
