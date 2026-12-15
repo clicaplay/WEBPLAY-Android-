@@ -251,7 +251,7 @@ class WebplayMainViewModel(
         val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
             flowOf(if (hasValidCache) cachedHomeSeries else emptyList())
         } else {
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 20, effectiveHideAdult)
+            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.SERIES, 40, effectiveHideAdult)
         }
         val snapKey = "${params.serverId}_${params.mediaType?.name}_$effectiveHideAdult"
         val prevSnap = sectionSnapshotCache[snapKey]
@@ -263,25 +263,52 @@ class WebplayMainViewModel(
             moviesFlow,
             seriesFlow
         ) { totalCount, categories, recent, movies, series ->
+            val effectiveRecent = if (params.mediaType == null && movies.isNotEmpty()) {
+                // Na aba Início, intercala Filmes e itens recentes para não exibir só o último tipo sincronizado
+                val mixed = mutableListOf<MediaItemEntity>()
+                val seenKeys = HashSet<String>()
+                val maxLen = maxOf(movies.size, recent.size)
+                for (i in 0 until maxLen) {
+                    if (i < movies.size) {
+                        val m = movies[i]
+                        if (seenKeys.add(contentGroupKey(m))) mixed.add(m)
+                    }
+                    if (i < recent.size) {
+                        val r = recent[i]
+                        if (seenKeys.add(contentGroupKey(r))) mixed.add(r)
+                    }
+                    if (mixed.size >= 20) break
+                }
+                mixed
+            } else {
+                recent
+            }
+
+            val recentGroupKeys = effectiveRecent.mapTo(HashSet()) { contentGroupKey(it) }
+            val distinctFeaturedSeries = series
+                .filter { contentGroupKey(it) !in recentGroupKeys }
+                .take(20)
+                .ifEmpty { series.take(20) }
+
             if (!isLiveOnly) {
                 cachedHomeCacheKey = cacheKey
                 if (params.mediaType == null) {
-                    cachedHomeRecent = recent
+                    cachedHomeRecent = effectiveRecent
                 }
                 if (params.mediaType != MediaType.SERIES) {
                     cachedHomeMovies = movies
                 }
                 if (params.mediaType != MediaType.MOVIE) {
-                    cachedHomeSeries = series
+                    cachedHomeSeries = distinctFeaturedSeries
                 }
             }
-            if (categories.isNotEmpty() || recent.isNotEmpty() || movies.isNotEmpty() || series.isNotEmpty()) {
+            if (categories.isNotEmpty() || effectiveRecent.isNotEmpty() || movies.isNotEmpty() || distinctFeaturedSeries.isNotEmpty()) {
                 sectionSnapshotCache[snapKey] = SectionSnapshot(
                     totalCount = totalCount,
                     categories = categories,
-                    recent = recent,
+                    recent = effectiveRecent,
                     movies = movies,
-                    series = series
+                    series = distinctFeaturedSeries
                 )
             }
             WebplayUiState(
@@ -290,9 +317,9 @@ class WebplayMainViewModel(
                 selectedMediaType = params.mediaType,
                 totalCatalogCount = totalCount,
                 categories = categories,
-                recentItems = recent,
+                recentItems = effectiveRecent,
                 popularMovies = movies,
-                featuredSeries = series
+                featuredSeries = distinctFeaturedSeries
             )
         }.let { flow ->
             if (prevSnap != null) {
