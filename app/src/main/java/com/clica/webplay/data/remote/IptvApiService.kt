@@ -16,9 +16,13 @@ import org.json.JSONObject
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.Normalizer
@@ -100,17 +104,46 @@ data class SeriesInfoResult(
 class IptvApiService {
 
     private fun resolveCleanHost(hostUrl: String): String {
-        var rawHost = hostUrl.trim()
-        val apiIdx = rawHost.indexOf("/player_api.php", ignoreCase = true)
-        if (apiIdx != -1) rawHost = rawHost.substring(0, apiIdx)
-        val getIdx = rawHost.indexOf("/get.php", ignoreCase = true)
-        if (getIdx != -1) rawHost = rawHost.substring(0, getIdx)
+        var rawHost = hostUrl.trim().replace("\\s+".toRegex(), "")
+        for (marker in listOf("/player_api.php", "/get.php", "/xmltv.php", "/portal.php")) {
+            val idx = rawHost.indexOf(marker, ignoreCase = true)
+            if (idx != -1) {
+                rawHost = rawHost.substring(0, idx)
+            }
+        }
         rawHost = rawHost.trimEnd('/')
-        return if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
+        if (rawHost.isBlank()) {
+            throw IllegalStateException("Endereço do servidor vazio. Informe a URL (ex.: http://servidor.com:8080).")
+        }
+        val withScheme = if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
             rawHost
         } else {
             "http://$rawHost"
         }
+        val parsed = runCatching { URL(withScheme) }.getOrNull()
+        if (parsed == null || parsed.host.isNullOrBlank()) {
+            throw IllegalStateException("Endereço do servidor inválido. Verifique o formato (ex.: http://servidor.com:8080).")
+        }
+        return withScheme
+    }
+
+    private fun buildHostCandidates(primaryCleanHost: String): List<String> {
+        val candidates = linkedSetOf(primaryCleanHost)
+        val parsed = runCatching { URL(primaryCleanHost) }.getOrNull() ?: return candidates.toList()
+        if (isOfficialCentralHost(primaryCleanHost)) return candidates.toList()
+        val scheme = parsed.protocol.lowercase(Locale.US)
+        val port = parsed.port
+        if (scheme == "https") {
+            val httpUrl = primaryCleanHost.replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "http://")
+            candidates.add(httpUrl)
+        } else if (scheme == "http" && (port == -1 || port == 80)) {
+            val httpsUrl = primaryCleanHost
+                .replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
+                .replaceFirst(":80/", "/")
+                .removeSuffix(":80")
+            candidates.add(httpsUrl)
+        }
+        return candidates.toList()
     }
 
     /**
@@ -149,23 +182,37 @@ class IptvApiService {
         }
 
         try {
-            val cleanHost = resolveCleanHost(server.hostUrl)
-            val encUser = URLEncoder.encode(server.username.trim(), "UTF-8")
-            val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
-            val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
+            val primaryHost = resolveCleanHost(server.hostUrl)
+            val cleanUser = server.username.trim()
+            val cleanPass = server.password.trim()
+            if (cleanUser.isBlank() || cleanPass.isBlank()) {
+                throw IllegalStateException("Usuário ou senha em branco. Preencha os dados de acesso do servidor.")
+            }
+            val encUser = URLEncoder.encode(cleanUser, "UTF-8")
+            val encPass = URLEncoder.encode(cleanPass, "UTF-8")
 
             emitProgress("Autenticando no servidor...", SyncMediaPhase.AUTHENTICATING, 0, 0, 0, null)
-            val authText = fetchSmallText(baseUrl)
-            val authObj = JSONObject(authText)
+            val (cleanHost, authObj) = authenticateWithHostFallback(primaryHost, encUser, encPass)
+            val baseUrl = "$cleanHost/player_api.php?username=$encUser&password=$encPass"
+
             val userInfo = authObj.optJSONObject("user_info")
-            val isAuthOk = userInfo != null && (
-                userInfo.optInt("auth", 0) == 1 ||
+                ?: throw IllegalStateException(
+                    "Resposta incompatível com API Xtream Codes. Verifique se o endereço do servidor está correto."
+                )
+            val rawStatus = userInfo.optString("status", "").trim()
+            val isAuthOk = userInfo.optInt("auth", 0) == 1 ||
                 userInfo.optString("auth", "").equals("1", ignoreCase = true) ||
                 userInfo.optString("auth", "").equals("true", ignoreCase = true) ||
-                userInfo.optString("status", "").equals("Active", ignoreCase = true)
-            )
+                rawStatus.equals("Active", ignoreCase = true)
             if (!isAuthOk) {
-                throw IllegalStateException("Login recusado pelo painel (status: ${userInfo?.optString("status", "desconhecido")})")
+                val statusHint = when {
+                    rawStatus.equals("Expired", ignoreCase = true) -> "conta expirada"
+                    rawStatus.equals("Banned", ignoreCase = true) -> "conta bloqueada"
+                    rawStatus.equals("Disabled", ignoreCase = true) -> "conta desativada"
+                    rawStatus.isNotBlank() && !rawStatus.equals("null", ignoreCase = true) -> "status: $rawStatus"
+                    else -> "usuário ou senha incorretos"
+                }
+                throw IllegalStateException("Login recusado pelo painel ($statusHint).")
             }
 
             emitProgress("Carregando categorias...", SyncMediaPhase.CATEGORIES, 0, 0, 0, null)
@@ -242,7 +289,7 @@ class IptvApiService {
             emitProgress("Lista atualizada com sucesso", SyncMediaPhase.COMPLETED, channelsCount, moviesCount, seriesCount, 1.0f)
             SyncCatalogSummary(moviesCount, seriesCount, channelsCount)
         } catch (e: Throwable) {
-            val msg = e.message ?: e.javaClass.simpleName
+            val msg = formatFriendlyError(e)
             setError(server.id, msg)
             throw IllegalStateException(msg, e)
         }
@@ -257,8 +304,7 @@ class IptvApiService {
         val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
         val urlStr = "$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_vod_info&vod_id=${URLEncoder.encode(vodId.trim(), "UTF-8")}"
 
-        val rawJson = fetchSmallText(urlStr)
-        val root = JSONObject(rawJson)
+        val root = fetchJsonObject(urlStr)
         val infoObj = root.optJSONObject("info")
         val movieData = root.optJSONObject("movie_data")
 
@@ -323,8 +369,7 @@ class IptvApiService {
         val encPass = URLEncoder.encode(server.password.trim(), "UTF-8")
         val urlStr = "$cleanHost/player_api.php?username=$encUser&password=$encPass&action=get_series_info&series_id=${URLEncoder.encode(seriesId.trim(), "UTF-8")}"
 
-        val rawJson = fetchSmallText(urlStr)
-        val root = JSONObject(rawJson)
+        val root = fetchJsonObject(urlStr)
 
         val infoObj = root.optJSONObject("info")
         val synopsis = infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
@@ -786,17 +831,194 @@ class IptvApiService {
         }
     }
 
-    private fun fetchSmallText(urlStr: String): String {
-        val conn = openWithFallbackUserAgents(urlStr)
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("Servidor retornou HTTP $code")
+    private val fallbackUserAgents = listOf(
+        "IPTVSmartersPro",
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "ExoPlayerLib/2.19.1 (Linux;Android 13)"
+    )
+
+    private fun authenticateWithHostFallback(
+        primaryHost: String,
+        encUser: String,
+        encPass: String
+    ): Pair<String, JSONObject> {
+        val hostCandidates = buildHostCandidates(primaryHost)
+        var lastError: Throwable? = null
+        for (candidateHost in hostCandidates) {
+            val authUrl = "$candidateHost/player_api.php?username=$encUser&password=$encPass"
+            try {
+                val jsonObj = fetchJsonObject(authUrl)
+                return candidateHost to jsonObj
+            } catch (e: Throwable) {
+                lastError = e
             }
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
         }
+        throw IllegalStateException(
+            formatFriendlyError(lastError ?: IllegalStateException("Falha ao autenticar no servidor.")),
+            lastError
+        )
+    }
+
+    private fun fetchJsonObject(urlStr: String): JSONObject {
+        val allowCertFallback = !isOfficialCentralHost(urlStr)
+        var useCertFallback = false
+        var lastDiagnostic: String? = null
+        var lastError: Throwable? = null
+
+        for (ua in fallbackUserAgents) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = try {
+                    openFollowingRedirects(
+                        urlStr = urlStr,
+                        userAgent = ua,
+                        redirectsLeft = 5,
+                        allowInsecureCert = useCertFallback,
+                        acceptHeader = "application/json, */*"
+                    )
+                } catch (e: Throwable) {
+                    if (allowCertFallback && !useCertFallback && isCertificateFailure(e)) {
+                        useCertFallback = true
+                        openFollowingRedirects(
+                            urlStr = urlStr,
+                            userAgent = ua,
+                            redirectsLeft = 5,
+                            allowInsecureCert = true,
+                            acceptHeader = "application/json, */*"
+                        )
+                    } else {
+                        throw e
+                    }
+                }
+
+                val code = conn.responseCode
+                val rawBody = readConnectionTextSafely(conn, isError = code !in 200..299)
+                val cleaned = rawBody.trimStart('\uFEFF').trim()
+
+                if (code !in 200..299) {
+                    lastDiagnostic = diagnoseHttpError(code, cleaned)
+                    continue
+                }
+
+                if (cleaned.isBlank()) {
+                    lastDiagnostic = "O servidor respondeu vazio (sem dados). Verifique endereço, usuário/senha ou se o painel bloqueou o acesso."
+                    continue
+                }
+
+                val parsed = tryExtractJsonObject(cleaned)
+                if (parsed != null) {
+                    return parsed
+                }
+
+                lastDiagnostic = diagnoseNonJsonPayload(cleaned)
+            } catch (e: Throwable) {
+                lastError = e
+                if (lastDiagnostic == null) {
+                    lastDiagnostic = formatFriendlyError(e)
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
+        val finalMessage = lastDiagnostic ?: formatFriendlyError(
+            lastError ?: IllegalStateException("Resposta inválida do servidor.")
+        )
+        throw IllegalStateException(finalMessage, lastError)
+    }
+
+    private fun readConnectionTextSafely(conn: HttpURLConnection, isError: Boolean): String {
+        val stream = runCatching {
+            if (isError) conn.errorStream ?: conn.inputStream else conn.inputStream
+        }.getOrNull() ?: return ""
+        return runCatching {
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrDefault("")
+    }
+
+    private fun tryExtractJsonObject(cleaned: String): JSONObject? {
+        if (cleaned.startsWith("{")) {
+            val direct = runCatching { JSONObject(cleaned) }.getOrNull()
+            if (direct != null) return direct
+        }
+        val lower = cleaned.lowercase(Locale.US)
+        val looksLikeHtml = lower.startsWith("<!doctype") ||
+            lower.startsWith("<html") ||
+            "<head" in lower ||
+            "<body" in lower
+        if (!looksLikeHtml) {
+            val firstBrace = cleaned.indexOf('{')
+            val lastBrace = cleaned.lastIndexOf('}')
+            if (firstBrace >= 0 && lastBrace > firstBrace) {
+                return runCatching {
+                    JSONObject(cleaned.substring(firstBrace, lastBrace + 1))
+                }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    private fun diagnoseHttpError(code: Int, body: String): String {
+        val lower = body.lowercase(Locale.US)
+        if ("cloudflare" in lower || "cf-browser-verification" in lower || "just a moment" in lower) {
+            return "Acesso bloqueado por proteção do servidor (Cloudflare/Firewall, HTTP $code)."
+        }
+        return when (code) {
+            401, 403 -> "Acesso negado pelo servidor (HTTP $code). Verifique usuário, senha ou bloqueio do painel."
+            404 -> "API Xtream não encontrada nesse endereço (HTTP 404). Confira a URL e a porta do servidor."
+            in 500..599 -> "Servidor temporariamente fora do ar ou instável (HTTP $code)."
+            else -> "Servidor retornou erro HTTP $code."
+        }
+    }
+
+    private fun diagnoseNonJsonPayload(cleaned: String): String {
+        val lower = cleaned.lowercase(Locale.US)
+        return when {
+            "cloudflare" in lower || "cf-browser-verification" in lower || "just a moment" in lower || "attention required" in lower ->
+                "Acesso bloqueado por proteção do servidor (Cloudflare/Firewall)."
+            lower.startsWith("<!doctype") || lower.startsWith("<html") || "<html" in lower ->
+                "O endereço retornou uma página web em vez da API Xtream. Confira a URL e a porta."
+            cleaned == "[]" || cleaned == "null" ->
+                "O servidor respondeu sem dados de autenticação. Verifique usuário, senha e validade da conta."
+            else ->
+                "Resposta inválida do servidor (formato não reconhecido pela API Xtream)."
+        }
+    }
+
+    private fun formatFriendlyError(e: Throwable): String {
+        val rawMsg = e.message.orEmpty()
+        if (e is IllegalStateException && rawMsg.isNotBlank() && !rawMsg.contains("End of input", ignoreCase = true)) {
+            return rawMsg
+        }
+        var cur: Throwable? = e
+        var depth = 0
+        while (cur != null && depth < 6) {
+            when (cur) {
+                is UnknownHostException ->
+                    return "Não foi possível localizar o servidor (DNS). Verifique o endereço digitado e sua internet."
+                is SocketTimeoutException ->
+                    return "Tempo esgotado ao conectar no servidor. O painel pode estar lento ou fora do ar."
+                is ConnectException ->
+                    return "Não foi possível conectar ao servidor. Verifique o endereço, a porta e sua conexão."
+                is MalformedURLException ->
+                    return "Endereço do servidor malformado. Use o formato http://servidor.com:8080."
+                is org.json.JSONException ->
+                    return if (cur.message.orEmpty().contains("End of input", ignoreCase = true)) {
+                        "O servidor respondeu vazio (sem dados). Verifique endereço, usuário/senha ou bloqueio do painel."
+                    } else {
+                        "Resposta inválida recebida do servidor (JSON malformado)."
+                    }
+            }
+            if (isCertificateFailure(cur)) {
+                return "Falha de certificado SSL/HTTPS no servidor. Tente usar http:// ou verifique o endereço."
+            }
+            cur = cur.cause
+            depth++
+        }
+        if (rawMsg.contains("End of input", ignoreCase = true)) {
+            return "O servidor respondeu vazio (sem dados). Verifique endereço, usuário/senha ou bloqueio do painel."
+        }
+        return rawMsg.ifBlank { "Erro ao conectar no servidor (${e.javaClass.simpleName})." }
     }
 
     private fun isCertificateFailure(throwable: Throwable): Boolean {
@@ -815,18 +1037,13 @@ class IptvApiService {
     }
 
     private fun openWithFallbackUserAgents(urlStr: String): HttpURLConnection {
-        val agents = listOf(
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-            "IPTVSmartersPro"
-        )
-        val isHttpsTarget = URL(urlStr).protocol.equals("https", ignoreCase = true)
-        val allowCertFallback = isHttpsTarget && !isOfficialCentralHost(urlStr)
+        val allowCertFallback = !isOfficialCentralHost(urlStr)
         var useCertFallback = false
 
         var lastConn: HttpURLConnection? = null
         var lastError: Throwable? = null
 
-        for (ua in agents) {
+        for (ua in fallbackUserAgents) {
             try {
                 val conn = openFollowingRedirects(urlStr, ua, 5, allowInsecureCert = useCertFallback)
                 if (conn.responseCode in 200..299) return conn
@@ -856,7 +1073,8 @@ class IptvApiService {
         urlStr: String,
         userAgent: String,
         redirectsLeft: Int,
-        allowInsecureCert: Boolean = false
+        allowInsecureCert: Boolean = false,
+        acceptHeader: String = "*/*"
     ): HttpURLConnection {
         val url = URL(urlStr)
         val scheme = url.protocol.lowercase()
@@ -869,7 +1087,7 @@ class IptvApiService {
             requestMethod = "GET"
             instanceFollowRedirects = false
             setRequestProperty("User-Agent", userAgent)
-            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept", acceptHeader)
         }
         if (conn is HttpsURLConnection && allowInsecureCert && !isOfficialCentralHost(urlStr)) {
             conn.sslSocketFactory = trustAllSocketFactory
@@ -885,10 +1103,14 @@ class IptvApiService {
                 if (nextScheme != "http" && nextScheme != "https") {
                     throw IllegalArgumentException("Redirecionamento para protocolo inválido: $nextScheme")
                 }
-                val nextAllowFallback = allowInsecureCert &&
-                    resolvedUrl.protocol.equals("https", ignoreCase = true) &&
-                    !isOfficialCentralHost(resolvedUrl.toString())
-                return openFollowingRedirects(resolvedUrl.toString(), userAgent, redirectsLeft - 1, nextAllowFallback)
+                val nextAllowFallback = allowInsecureCert && !isOfficialCentralHost(resolvedUrl.toString())
+                return openFollowingRedirects(
+                    urlStr = resolvedUrl.toString(),
+                    userAgent = userAgent,
+                    redirectsLeft = redirectsLeft - 1,
+                    allowInsecureCert = nextAllowFallback,
+                    acceptHeader = acceptHeader
+                )
             }
         }
         return conn
