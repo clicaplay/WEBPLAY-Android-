@@ -104,6 +104,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -149,11 +150,16 @@ private fun toggleLiveStreamFormatPreservingQuery(rawUrl: String): String? {
 
 private fun categorizePlaybackException(error: PlaybackException): PlaybackErrorCategory {
     val msg = error.message.orEmpty().lowercase(Locale.getDefault())
+    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
     return when {
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackErrorCategory.TIMEOUT
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
-            if ("401" in msg || "403" in msg) PlaybackErrorCategory.HTTP_AUTH else PlaybackErrorCategory.UNKNOWN
+            if (httpCode in setOf(401, 403) || "401" in msg || "403" in msg) {
+                PlaybackErrorCategory.HTTP_AUTH
+            } else {
+                PlaybackErrorCategory.UNKNOWN
+            }
         }
         error.errorCode in setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -422,7 +428,7 @@ internal fun WebplayPlayerScreen(
     }
 
     var reloadTrigger by remember(mediaItem.compositeId) { mutableStateOf(0) }
-    var sameUrlRetryCount by remember(mediaItem.compositeId, currentSource.streamUrl) { mutableStateOf(0) }
+    var sameUrlRetryCount by remember(mediaItem.compositeId, currentSource.compositeId) { mutableStateOf(0) }
     var pendingQuickRetryNonce by remember(mediaItem.compositeId) { mutableStateOf(0) }
     var isPlaybackExhausted by remember(mediaItem.compositeId) { mutableStateOf(false) }
     var autoRecoveryAttempted by remember(mediaItem.compositeId) { mutableStateOf(false) }
@@ -442,6 +448,7 @@ internal fun WebplayPlayerScreen(
         category: PlaybackErrorCategory = PlaybackErrorCategory.UNKNOWN
     ) {
         val failedUrl = currentSource.streamUrl.trim()
+        val isAuthFailure = category == PlaybackErrorCategory.HTTP_AUTH
 
         val canQuickRetry = isLiveChannel &&
             sameUrlRetryCount < 1 &&
@@ -458,7 +465,7 @@ internal fun WebplayPlayerScreen(
         val updatedFailedUrls = failedUrls + failedUrl
         failedUrls = updatedFailedUrls
 
-        val altLiveUrl = if (isLiveChannel) {
+        val altLiveUrl = if (isLiveChannel && !isAuthFailure) {
             toggleLiveStreamFormatPreservingQuery(failedUrl)?.takeIf { it !in updatedFailedUrls }
         } else null
 
@@ -472,13 +479,20 @@ internal fun WebplayPlayerScreen(
         val updatedFailedIds = failedCompositeIds + currentSource.compositeId
         failedCompositeIds = updatedFailedIds
 
-        val nextFallback = availableQualitySources.firstOrNull { candidate ->
+        val validCandidates = availableQualitySources.filter { candidate ->
             val candidateUrl = candidate.streamUrl.trim()
             candidate.isAvailable &&
                 candidateUrl.isNotBlank() &&
                 candidate.compositeId !in updatedFailedIds &&
                 candidateUrl !in updatedFailedUrls &&
                 candidateUrl != failedUrl
+        }
+
+        val nextFallback = if (isAuthFailure) {
+            validCandidates.firstOrNull { it.serverId != currentSource.serverId }
+                ?: validCandidates.firstOrNull()
+        } else {
+            validCandidates.firstOrNull()
         }
 
         if (nextFallback != null) {
@@ -543,7 +557,6 @@ internal fun WebplayPlayerScreen(
         if (url.isNotEmpty()) {
             isBuffering = true
             isPlaybackExhausted = false
-            sameUrlRetryCount = 0
             hasAppliedInitialSeek = false
             WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
