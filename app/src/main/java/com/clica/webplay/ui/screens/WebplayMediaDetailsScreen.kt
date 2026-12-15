@@ -168,6 +168,15 @@ internal fun MediaDetailsScreen(
         }
     }
 
+    val resolvedRating = remember(mediaItem, seriesState, vodState) {
+        val remoteRating = when (mediaItem.type) {
+            MediaType.MOVIE -> vodState?.data?.rating
+            MediaType.SERIES -> seriesState?.data?.rating
+            else -> null
+        }?.trim()?.takeIf { it.isNotBlank() && it != "0" && it != "0.0" }
+        remoteRating ?: if (mediaItem.type != MediaType.LIVE_CHANNEL) formatImdbRating(mediaItem.rating) else null
+    }
+
     val metadataChips = remember(mediaItem, seriesState, vodState) {
         buildList {
             add(mediaItem.type.label)
@@ -176,10 +185,8 @@ internal fun MediaDetailsScreen(
                 vodState?.data?.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
                 vodState?.data?.duration?.takeIf { it.isNotBlank() }?.let { add(it) }
                 vodState?.data?.ageRating?.takeIf { it.isNotBlank() }?.let { add(it) }
-                vodState?.data?.rating?.takeIf { it.isNotBlank() && it != "0" }?.let { add("★ $it") }
             } else if (mediaItem.type == MediaType.SERIES) {
                 seriesState?.data?.releaseDate?.takeIf { it.isNotBlank() }?.let { add(it.take(4)) }
-                seriesState?.data?.rating?.takeIf { it.isNotBlank() && it != "0" }?.let { add("★ $it") }
             }
         }
     }
@@ -256,7 +263,44 @@ internal fun MediaDetailsScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (resolvedRating != null) {
+                        item(key = "imdb_rating_chip") {
+                            Surface(
+                                color = RatingGold.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, RatingGold.copy(alpha = 0.85f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "IMDb",
+                                        color = RatingGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = RatingGold,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = resolvedRating,
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     items(metadataChips) { chip ->
                         Surface(
                             color = BgGraphite,

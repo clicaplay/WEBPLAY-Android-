@@ -584,6 +584,15 @@ private fun HeroBannerContent(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
+                val heroRating = remember(item.type, item.rating) {
+                    if (item.type == MediaType.LIVE_CHANNEL) null else formatImdbRating(item.rating)
+                }
+                if (heroRating != null) {
+                    ImdbRatingBadge(
+                        ratingText = heroRating,
+                        showImdbLabel = true
+                    )
+                }
                 Text(
                     text = item.category,
                     color = TextSecondary,
@@ -799,6 +808,18 @@ private fun TopTenPosterCard(
                 )
             } else {
                 MediaFallbackIcon(item.type)
+            }
+
+            val topRating = remember(item.type, item.rating) {
+                if (item.type == MediaType.LIVE_CHANNEL) null else formatImdbRating(item.rating)
+            }
+            if (topRating != null) {
+                ImdbRatingBadge(
+                    ratingText = topRating,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                )
             }
         }
     }

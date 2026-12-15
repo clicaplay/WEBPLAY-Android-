@@ -101,6 +101,7 @@ import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -121,6 +122,56 @@ internal val BorderSubtle = Color(0xFF2A2A34)
 internal val StatusOnline = Color(0xFF22C55E)
 
 internal val StatusOffline = Color(0xFFEF4444)
+
+internal val RatingGold = Color(0xFFF5C518)
+
+internal fun formatImdbRating(rating: Double): String? {
+    if (!rating.isFinite() || rating <= 0.0) return null
+    return String.format(Locale.US, "%.1f", rating.coerceAtMost(10.0))
+}
+
+@Composable
+internal fun ImdbRatingBadge(
+    ratingText: String,
+    modifier: Modifier = Modifier,
+    showImdbLabel: Boolean = false
+) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.82f),
+        shape = RoundedCornerShape(5.dp),
+        border = BorderStroke(1.dp, RatingGold.copy(alpha = 0.85f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (showImdbLabel) {
+                Text(
+                    text = "IMDb",
+                    color = RatingGold,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.3.sp
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Star,
+                contentDescription = null,
+                tint = RatingGold,
+                modifier = Modifier.size(11.dp)
+            )
+            Text(
+                text = ratingText,
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+        }
+    }
+}
 
 enum class NavSection(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Default.Home),
@@ -251,6 +302,18 @@ internal fun PosterMediaCard(
                 )
             } else {
                 MediaFallbackIcon(item.type)
+            }
+
+            val ratingLabel = remember(item.type, item.rating) {
+                if (item.type == MediaType.LIVE_CHANNEL) null else formatImdbRating(item.rating)
+            }
+            if (ratingLabel != null) {
+                ImdbRatingBadge(
+                    ratingText = ratingLabel,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                )
             }
         }
         Spacer(Modifier.height(6.dp))
