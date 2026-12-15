@@ -22,6 +22,8 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.round
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -287,8 +289,13 @@ class IptvApiService {
 
         val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
         val duration = infoObj?.optString("duration")?.takeIf { it.isNotBlank() && it != "null" && it != "00:00:00" }
-        val rating = (infoObj?.optString("rating")?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
-            ?: infoObj?.optString("rating_5based")?.takeIf { it.isNotBlank() && it != "null" && it != "0" })
+        val normalizedRating = parseNormalizedRating(
+            rawRating = infoObj?.optString("rating")
+                ?.takeIf { extractNumericRating(it) != null }
+                ?: infoObj?.optString("imdb_rating"),
+            rawRating5Based = infoObj?.optString("rating_5based")
+        )
+        val rating = if (normalizedRating > 0.0) String.format(Locale.US, "%.1f", normalizedRating) else null
         val ageRating = (infoObj?.optString("mpaa_rating")?.takeIf { it.isNotBlank() && it != "null" }
             ?: infoObj?.optString("age")?.takeIf { it.isNotBlank() && it != "null" })
 
@@ -325,7 +332,13 @@ class IptvApiService {
         val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
         val releaseDate = (infoObj?.optString("releaseDate")?.takeIf { it.isNotBlank() && it != "null" }
             ?: infoObj?.optString("release_date")?.takeIf { it.isNotBlank() && it != "null" })
-        val rating = infoObj?.optString("rating")?.takeIf { it.isNotBlank() && it != "null" && it != "0" }
+        val normalizedRating = parseNormalizedRating(
+            rawRating = infoObj?.optString("rating")
+                ?.takeIf { extractNumericRating(it) != null }
+                ?: infoObj?.optString("imdb_rating"),
+            rawRating5Based = infoObj?.optString("rating_5based")
+        )
+        val rating = if (normalizedRating > 0.0) String.format(Locale.US, "%.1f", normalizedRating) else null
 
         val seasonNamesMap = mutableMapOf<Int, String>()
         val seasonsArr = root.optJSONArray("seasons")
@@ -528,6 +541,8 @@ class IptvApiService {
                     var apiAdultFlag: String? = null
                     var epgChannelId = ""
                     var channelNum = ""
+                    var rawRating: String? = null
+                    var rawRating5Based: String? = null
 
                     reader.beginObject()
                     while (reader.hasNext()) {
@@ -547,6 +562,18 @@ class IptvApiService {
                             "is_adult" -> apiAdultFlag = readAsString(reader)
                             "epg_channel_id" -> epgChannelId = readAsString(reader).trim()
                             "num" -> channelNum = readAsString(reader).trim()
+                            "rating", "imdb_rating", "vote_average" -> {
+                                val candidate = readAsString(reader).trim()
+                                if (rawRating == null && extractNumericRating(candidate) != null) {
+                                    rawRating = candidate
+                                }
+                            }
+                            "rating_5based" -> {
+                                val candidate = readAsString(reader).trim()
+                                if (rawRating5Based == null && extractNumericRating(candidate) != null) {
+                                    rawRating5Based = candidate
+                                }
+                            }
                             "stream_icon", "cover" -> {
                                 val raw = readAsString(reader).trim()
                                 if (raw.isNotBlank() && raw != "null") {
@@ -621,7 +648,8 @@ class IptvApiService {
                             logicalChannelKey = channelAnalysis?.logicalKey ?: "",
                             logicalChannelName = channelAnalysis?.displayName ?: "",
                             qualityLabel = channelAnalysis?.qualityLabel ?: "",
-                            qualityRank = channelAnalysis?.qualityRank ?: 0
+                            qualityRank = channelAnalysis?.qualityRank ?: 0,
+                            rating = if (type == MediaType.LIVE_CHANNEL) 0.0 else parseNormalizedRating(rawRating, rawRating5Based)
                         )
                     )
                     totalCount++
@@ -700,6 +728,35 @@ class IptvApiService {
             conn?.disconnect()
         }
         return map
+    }
+
+    private fun extractNumericRating(raw: String?): Double? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+        if (cleaned.equals("null", ignoreCase = true) ||
+            cleaned.equals("n/a", ignoreCase = true) ||
+            cleaned.equals("na", ignoreCase = true)
+        ) {
+            return null
+        }
+        val primary = cleaned.substringBefore("/").replace(",", ".").trim()
+        val parsed = primary.toDoubleOrNull() ?: return null
+        return if (parsed.isFinite() && parsed > 0.0) parsed else null
+    }
+
+    private fun parseNormalizedRating(rawRating: String?, rawRating5Based: String?): Double {
+        val direct = extractNumericRating(rawRating)
+        if (direct != null && direct <= 10.0) {
+            return round(direct * 10.0) / 10.0
+        }
+        val fiveBased = extractNumericRating(rawRating5Based)
+        if (fiveBased != null) {
+            val scaled = if (fiveBased <= 5.0) fiveBased * 2.0 else fiveBased
+            if (scaled <= 10.0) {
+                return round(scaled * 10.0) / 10.0
+            }
+        }
+        return 0.0
     }
 
     private fun sanitizeImageUrl(rawUrl: String?, cleanHost: String): String? {
