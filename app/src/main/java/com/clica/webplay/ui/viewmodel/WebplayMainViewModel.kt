@@ -30,7 +30,8 @@ import kotlinx.coroutines.launch
 enum class CategorySortOrder(val label: String) {
     ALPHA_ASC("A–Z"),
     ALPHA_DESC("Z–A"),
-    RECENT("Recentes")
+    RECENT("Recentes"),
+    TOP_RATED("Melhor nota")
 }
 
 data class WebplayUiState(
@@ -238,15 +239,35 @@ class WebplayMainViewModel(
         val cacheKey = params.serverId to effectiveHideAdult
         val hasValidCache = cachedHomeCacheKey == cacheKey
 
-        val recentFlow = if (isLiveOnly) {
-            flowOf(if (hasValidCache) cachedHomeRecent else emptyList())
-        } else {
-            repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 20, effectiveHideAdult)
+        val recentFlow = when {
+            isLiveOnly -> flowOf(if (hasValidCache) cachedHomeRecent else emptyList())
+            params.mediaType == null -> combine(
+                repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult),
+                repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 20, effectiveHideAdult)
+            ) { recentMovies, recentSeries ->
+                // Na aba Início, intercala Filmes e Séries recém-adicionados
+                val mixed = mutableListOf<MediaItemEntity>()
+                val seenKeys = HashSet<String>()
+                val maxLen = maxOf(recentMovies.size, recentSeries.size)
+                for (i in 0 until maxLen) {
+                    if (i < recentMovies.size) {
+                        val m = recentMovies[i]
+                        if (seenKeys.add(contentGroupKey(m))) mixed.add(m)
+                    }
+                    if (i < recentSeries.size) {
+                        val s = recentSeries[i]
+                        if (seenKeys.add(contentGroupKey(s))) mixed.add(s)
+                    }
+                    if (mixed.size >= 20) break
+                }
+                mixed
+            }
+            else -> repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 20, effectiveHideAdult)
         }
         val moviesFlow = if (isLiveOnly || params.mediaType == MediaType.SERIES) {
             flowOf(if (hasValidCache) cachedHomeMovies else emptyList())
         } else {
-            repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult)
+            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult)
         }
         val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
             flowOf(if (hasValidCache) cachedHomeSeries else emptyList())
@@ -263,26 +284,7 @@ class WebplayMainViewModel(
             moviesFlow,
             seriesFlow
         ) { totalCount, categories, recent, movies, series ->
-            val effectiveRecent = if (params.mediaType == null && movies.isNotEmpty()) {
-                // Na aba Início, intercala Filmes e itens recentes para não exibir só o último tipo sincronizado
-                val mixed = mutableListOf<MediaItemEntity>()
-                val seenKeys = HashSet<String>()
-                val maxLen = maxOf(movies.size, recent.size)
-                for (i in 0 until maxLen) {
-                    if (i < movies.size) {
-                        val m = movies[i]
-                        if (seenKeys.add(contentGroupKey(m))) mixed.add(m)
-                    }
-                    if (i < recent.size) {
-                        val r = recent[i]
-                        if (seenKeys.add(contentGroupKey(r))) mixed.add(r)
-                    }
-                    if (mixed.size >= 20) break
-                }
-                mixed
-            } else {
-                recent
-            }
+            val effectiveRecent = recent
 
             val recentGroupKeys = effectiveRecent.mapTo(HashSet()) { contentGroupKey(it) }
             val distinctFeaturedSeries = series
@@ -843,6 +845,9 @@ class WebplayMainViewModel(
                     st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
                 )
                 CategorySortOrder.RECENT -> repository.mediaDao.getCategoryPageRecent(
+                    st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
+                )
+                CategorySortOrder.TOP_RATED -> repository.mediaDao.getCategoryPageTopRated(
                     st.categoryName, st.serverId, st.mediaType, pattern, hideAdult, pageSize, offset
                 )
             }
