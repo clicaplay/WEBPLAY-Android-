@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,14 +149,32 @@ private fun toggleLiveStreamFormatPreservingQuery(rawUrl: String): String? {
     return parsed.buildUpon().encodedPath(swappedPath).build().toString()
 }
 
+private fun findHttpResponseCode(error: Throwable?): Int? {
+    var cur = error
+    var depth = 0
+    while (cur != null && depth < 6) {
+        if (cur is HttpDataSource.InvalidResponseCodeException) {
+            return cur.responseCode
+        }
+        cur = cur.cause
+        depth++
+    }
+    return null
+}
+
 private fun categorizePlaybackException(error: PlaybackException): PlaybackErrorCategory {
-    val msg = error.message.orEmpty().lowercase(Locale.getDefault())
-    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+    val msg = buildString {
+        append(error.message.orEmpty())
+        append(' ')
+        append(error.cause?.message.orEmpty())
+    }.lowercase(Locale.getDefault())
+    val httpCode = findHttpResponseCode(error)
     return when {
+        httpCode in setOf(401, 403, 456, 458) -> PlaybackErrorCategory.HTTP_AUTH
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackErrorCategory.TIMEOUT
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
-            if (httpCode in setOf(401, 403) || "401" in msg || "403" in msg) {
+            if ("401" in msg || "403" in msg || "456" in msg || "458" in msg) {
                 PlaybackErrorCategory.HTTP_AUTH
             } else {
                 PlaybackErrorCategory.UNKNOWN
@@ -206,6 +225,9 @@ internal fun WebplayPlayerScreen(
     var failedCompositeIds by remember(mediaItem.compositeId) {
         mutableStateOf(setOf<String>())
     }
+    var failedServerIds by remember(mediaItem.compositeId) {
+        mutableStateOf(setOf<Long>())
+    }
     var statusNotice by remember(mediaItem.compositeId) {
         mutableStateOf<String?>(null)
     }
@@ -254,6 +276,7 @@ internal fun WebplayPlayerScreen(
         currentSource = initialSource
         failedUrls = emptySet()
         failedCompositeIds = emptySet()
+        failedServerIds = emptySet()
         statusNotice = null
         dismissedNextEpisodePrompt = false
         currentPositionMs = startPositionMs
@@ -428,15 +451,19 @@ internal fun WebplayPlayerScreen(
     }
 
     var reloadTrigger by remember(mediaItem.compositeId) { mutableStateOf(0) }
-    var sameUrlRetryCount by remember(mediaItem.compositeId, currentSource.compositeId) { mutableStateOf(0) }
+    var sameUrlRetryCount by remember(mediaItem.compositeId) { mutableStateOf(0) }
     var pendingQuickRetryNonce by remember(mediaItem.compositeId) { mutableStateOf(0) }
     var isPlaybackExhausted by remember(mediaItem.compositeId) { mutableStateOf(false) }
     var autoRecoveryAttempted by remember(mediaItem.compositeId) { mutableStateOf(false) }
+    var isReadyForCurrentSource by remember(mediaItem.compositeId, currentSource.streamUrl, reloadTrigger) {
+        mutableStateOf(false)
+    }
 
     fun retryFromBeginning(isAuto: Boolean = false) {
         isPlaybackExhausted = false
         failedUrls = emptySet()
         failedCompositeIds = emptySet()
+        failedServerIds = emptySet()
         sameUrlRetryCount = 0
         statusNotice = if (isAuto) "Tentando reconectar automaticamente..." else "Reconectando transmissão..."
         currentSource = initialSource
@@ -445,12 +472,14 @@ internal fun WebplayPlayerScreen(
 
     fun tryFallbackToNextQuality(
         reasonDetail: String? = null,
-        category: PlaybackErrorCategory = PlaybackErrorCategory.UNKNOWN
+        category: PlaybackErrorCategory = PlaybackErrorCategory.UNKNOWN,
+        skipQuickRetry: Boolean = false
     ) {
         val failedUrl = currentSource.streamUrl.trim()
         val isAuthFailure = category == PlaybackErrorCategory.HTTP_AUTH
 
         val canQuickRetry = isLiveChannel &&
+            !skipQuickRetry &&
             sameUrlRetryCount < 1 &&
             category !in setOf(PlaybackErrorCategory.CODEC, PlaybackErrorCategory.HTTP_AUTH)
 
@@ -465,7 +494,7 @@ internal fun WebplayPlayerScreen(
         val updatedFailedUrls = failedUrls + failedUrl
         failedUrls = updatedFailedUrls
 
-        val altLiveUrl = if (isLiveChannel && !isAuthFailure) {
+        val altLiveUrl = if (isLiveChannel && !isAuthFailure && !skipQuickRetry) {
             toggleLiveStreamFormatPreservingQuery(failedUrl)?.takeIf { it !in updatedFailedUrls }
         } else null
 
@@ -479,6 +508,13 @@ internal fun WebplayPlayerScreen(
         val updatedFailedIds = failedCompositeIds + currentSource.compositeId
         failedCompositeIds = updatedFailedIds
 
+        val updatedFailedServerIds = if (isAuthFailure) {
+            failedServerIds + currentSource.serverId
+        } else {
+            failedServerIds
+        }
+        failedServerIds = updatedFailedServerIds
+
         val validCandidates = availableQualitySources.filter { candidate ->
             val candidateUrl = candidate.streamUrl.trim()
             candidate.isAvailable &&
@@ -488,15 +524,15 @@ internal fun WebplayPlayerScreen(
                 candidateUrl != failedUrl
         }
 
-        val nextFallback = if (isAuthFailure) {
-            validCandidates.firstOrNull { it.serverId != currentSource.serverId }
-                ?: validCandidates.firstOrNull()
-        } else {
-            validCandidates.firstOrNull()
+        val nextFallback = validCandidates.firstOrNull {
+            it.serverId != currentSource.serverId && it.serverId !in updatedFailedServerIds
         }
+            ?: validCandidates.firstOrNull { it.serverId !in updatedFailedServerIds }
+            ?: validCandidates.firstOrNull()
 
         if (nextFallback != null) {
             val label = nextFallback.qualityLabel.ifBlank { nextFallback.serverName }
+            sameUrlRetryCount = 0
             statusNotice = "Sem sinal — alternando automaticamente para $label (${nextFallback.serverName})..."
             currentSource = nextFallback
         } else {
@@ -507,9 +543,36 @@ internal fun WebplayPlayerScreen(
         }
     }
 
+    // Se as qualidades/servidores do Room chegarem logo após um erro rápido inicial, alterna imediatamente
+    LaunchedEffect(availableQualitySources, isPlaybackExhausted) {
+        if (isPlaybackExhausted && availableQualitySources.size > 1) {
+            val lateCandidate = availableQualitySources.firstOrNull { candidate ->
+                val candidateUrl = candidate.streamUrl.trim()
+                candidate.isAvailable &&
+                    candidateUrl.isNotBlank() &&
+                    candidate.compositeId !in failedCompositeIds &&
+                    candidateUrl !in failedUrls &&
+                    candidate.serverId !in failedServerIds
+            } ?: availableQualitySources.firstOrNull { candidate ->
+                val candidateUrl = candidate.streamUrl.trim()
+                candidate.isAvailable &&
+                    candidateUrl.isNotBlank() &&
+                    candidate.compositeId !in failedCompositeIds &&
+                    candidateUrl !in failedUrls
+            }
+            if (lateCandidate != null) {
+                val label = lateCandidate.qualityLabel.ifBlank { lateCandidate.serverName }
+                isPlaybackExhausted = false
+                sameUrlRetryCount = 0
+                statusNotice = "Sem sinal — alternando automaticamente para $label (${lateCandidate.serverName})..."
+                currentSource = lateCandidate
+            }
+        }
+    }
+
     LaunchedEffect(pendingQuickRetryNonce) {
         if (pendingQuickRetryNonce > 0) {
-            delay(2_000L)
+            delay(1_500L)
             reloadTrigger++
         }
     }
@@ -557,6 +620,7 @@ internal fun WebplayPlayerScreen(
         if (url.isNotEmpty()) {
             isBuffering = true
             isPlaybackExhausted = false
+            isReadyForCurrentSource = false
             hasAppliedInitialSeek = false
             WebplayPerfMonitor.markChannelTuneStart(displayTitle)
             val mediaSourceItem = MediaItem.fromUri(url)
@@ -566,12 +630,24 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    LaunchedEffect(currentSource.streamUrl, reloadTrigger, isBuffering, isLiveChannel) {
-        if (isLiveChannel && isBuffering && currentSource.streamUrl.isNotBlank()) {
-            delay(12_000L)
-            if (isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
-                WebplayPerfMonitor.logPlaybackError(displayTitle, "Timeout 12s", PlaybackErrorCategory.TIMEOUT)
-                tryFallbackToNextQuality("12s sem resposta", PlaybackErrorCategory.TIMEOUT)
+    // Watchdog de sintonia inicial: não é cancelado se o player sair de buffering para IDLE/ENDED sem abrir vídeo
+    LaunchedEffect(currentSource.streamUrl, reloadTrigger, pendingQuickRetryNonce, isLiveChannel, isPlaybackExhausted) {
+        if (isLiveChannel && !isPlaybackExhausted && currentSource.streamUrl.isNotBlank()) {
+            delay(10_000L)
+            if (!isReadyForCurrentSource && !isPlaybackExhausted && exoPlayer.playbackState != Player.STATE_READY) {
+                WebplayPerfMonitor.logPlaybackError(displayTitle, "Timeout 10s", PlaybackErrorCategory.TIMEOUT)
+                tryFallbackToNextQuality("10s sem resposta", PlaybackErrorCategory.TIMEOUT, false)
+            }
+        }
+    }
+
+    // Watchdog de travamento em buffer durante reprodução ao vivo já iniciada
+    LaunchedEffect(currentSource.streamUrl, reloadTrigger, isBuffering, isReadyForCurrentSource, isLiveChannel, isPlaybackExhausted) {
+        if (isLiveChannel && isBuffering && isReadyForCurrentSource && !isPlaybackExhausted && currentSource.streamUrl.isNotBlank()) {
+            delay(10_000L)
+            if (isBuffering && !isPlaybackExhausted && exoPlayer.playbackState != Player.STATE_READY) {
+                WebplayPerfMonitor.logPlaybackError(displayTitle, "Buffer 10s", PlaybackErrorCategory.TIMEOUT)
+                tryFallbackToNextQuality("Travado no buffer", PlaybackErrorCategory.TIMEOUT, false)
             }
         }
     }
@@ -583,30 +659,44 @@ internal fun WebplayPlayerScreen(
         }
     }
 
+    val latestDisplayTitle by rememberUpdatedState(displayTitle)
+    val latestIsLiveChannel by rememberUpdatedState(isLiveChannel)
+    val latestCurrentSource by rememberUpdatedState(currentSource)
+    val latestStartPositionMs by rememberUpdatedState(startPositionMs)
+    val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+    val latestTryFallback by rememberUpdatedState<(String?, PlaybackErrorCategory, Boolean) -> Unit> { reason, cat, skipQuick ->
+        tryFallbackToNextQuality(reason, cat, skipQuick)
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    WebplayPerfMonitor.markChannelReady(displayTitle)
+                    WebplayPerfMonitor.markChannelReady(latestDisplayTitle)
+                    isReadyForCurrentSource = true
                     isPlaybackExhausted = false
                     autoRecoveryAttempted = false
                     sameUrlRetryCount = 0
-                    previousWorkingSource = currentSource
-                    if (!isLiveChannel && !hasAppliedInitialSeek) {
+                    previousWorkingSource = latestCurrentSource
+                    if (!latestIsLiveChannel && !hasAppliedInitialSeek) {
                         hasAppliedInitialSeek = true
-                        val targetSeek = if (lastPositionMs > 0L) lastPositionMs else startPositionMs
+                        val targetSeek = if (lastPositionMs > 0L) lastPositionMs else latestStartPositionMs
                         if (targetSeek > 0L) {
                             exoPlayer.seekTo(targetSeek)
                         }
                     }
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
-                if (!isLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
+                if (latestIsLiveChannel && playbackState == Player.STATE_ENDED && !isPlaybackExhausted) {
+                    WebplayPerfMonitor.logPlaybackError(latestDisplayTitle, "STATE_ENDED", PlaybackErrorCategory.UNKNOWN)
+                    latestTryFallback("Sinal encerrado", PlaybackErrorCategory.UNKNOWN, !isReadyForCurrentSource)
+                }
+                if (!latestIsLiveChannel && (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
                     val dur = exoPlayer.duration.coerceAtLeast(durationMs)
                     lastPositionMs = pos
-                    onSaveProgress(currentSource.serverId, pos, dur)
+                    latestOnSaveProgress(latestCurrentSource.serverId, pos, dur)
                 }
             }
 
@@ -634,11 +724,11 @@ internal fun WebplayPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 val cat = categorizePlaybackException(error)
                 WebplayPerfMonitor.logPlaybackError(
-                    displayTitle,
+                    latestDisplayTitle,
                     error.errorCodeName,
                     cat
                 )
-                tryFallbackToNextQuality(error.errorCodeName, cat)
+                latestTryFallback(error.errorCodeName, cat, false)
             }
         }
         exoPlayer.addListener(listener)
@@ -1250,6 +1340,7 @@ internal fun WebplayPlayerScreen(
                                 val selectQuality = {
                                     failedUrls = emptySet()
                                     failedCompositeIds = emptySet()
+                                    failedServerIds = emptySet()
                                     isPlaybackExhausted = false
                                     sameUrlRetryCount = 0
                                     statusNotice = "Alternando para $label..."
