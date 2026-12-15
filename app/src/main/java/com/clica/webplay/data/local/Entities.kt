@@ -45,7 +45,8 @@ data class ServerEntity(
         Index("category"),
         Index("type"),
         Index("isAdult"),
-        Index("logicalChannelKey")
+        Index("logicalChannelKey"),
+        Index("rating")
     ]
 )
 data class MediaItemEntity(
@@ -64,7 +65,8 @@ data class MediaItemEntity(
     val logicalChannelKey: String = "",
     val logicalChannelName: String = "",
     val qualityLabel: String = "",
-    val qualityRank: Int = 0
+    val qualityRank: Int = 0,
+    val rating: Double = 0.0
 )
 
 @Entity(

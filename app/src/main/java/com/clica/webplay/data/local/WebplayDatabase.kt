@@ -21,7 +21,7 @@ class Converters {
 
 @Database(
     entities = [ServerEntity::class, MediaItemEntity::class, WatchHistoryEntity::class, FavoriteEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -92,6 +92,13 @@ abstract class WebplayDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN rating REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_rating ON media_items(rating)")
+            }
+        }
+
         fun getInstance(context: Context): WebplayDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -99,7 +106,7 @@ abstract class WebplayDatabase : RoomDatabase() {
                     WebplayDatabase::class.java,
                     "webplay_sources.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
