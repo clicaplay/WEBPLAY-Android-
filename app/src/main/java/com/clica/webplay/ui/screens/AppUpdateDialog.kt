@@ -377,7 +377,7 @@ internal fun AppUpdateDialog(
                                         )
                                     }
                                     Text(
-                                        text = "Clique em "Autorizar instalação", ative a opção "Permitir desta fonte" para o WEBPLAY e pressione Voltar no controle remoto.",
+                                        text = "Clique em \"Autorizar instalação\", ative a opção \"Permitir desta fonte\" para o WEBPLAY e pressione Voltar no controle remoto.",
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
@@ -392,7 +392,7 @@ internal fun AppUpdateDialog(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Pacote verificado! Confirme "Atualizar" ou "Instalar" na janela do Android.",
+                                    text = "Pacote verificado! Confirme \"Atualizar\" ou \"Instalar\" na janela do Android.",
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
