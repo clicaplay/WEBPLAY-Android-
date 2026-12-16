@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.clica.webplay.data.local.*
-import com.clica.webplay.data.network.WebplayResilientDns
 import com.clica.webplay.data.remote.CentralApiException
 import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.IptvApiService
@@ -26,14 +25,12 @@ import com.clica.webplay.domain.usecase.ContinueWatchingCardModel
 import com.clica.webplay.domain.usecase.ContinueWatchingGrouper
 import com.clica.webplay.domain.usecase.WatchProgressRecord
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 
 enum class CategorySortOrder(val label: String) {
     ALPHA_ASC("A–Z"),
@@ -123,19 +120,9 @@ class WebplayMainViewModel(
     private val secureCredentialsStore: SecureCredentialsStore? =
         appContext?.applicationContext?.let { SecureCredentialsStore(it) }
 
-    // Cliente OkHttp com fallback automático DNS-over-HTTPS (Cloudflare 1.1.1.1 + Google 8.8.8.8)
-    private val resilientOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(WebplayResilientDns())
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .build()
-    }
-
-    // Resolvedor dinâmico de ClearLogo PNG via TMDB (pt-BR -> en -> neutro)
+    // Resolvedor dinâmico de ClearLogo PNG via TMDB (pt-BR -> en -> neutro) com fallback DoH nativo
     @Volatile
     private var tmdbLogoResolver: TmdbLogoResolver = TmdbLogoResolver(
-        okHttpClient = resilientOkHttpClient,
         tmdbApiKey = resolveInitialTmdbApiKey(appContext, secureCredentialsStore)
     )
 
@@ -157,7 +144,6 @@ class WebplayMainViewModel(
         val cleaned = apiKey.trim()
         secureCredentialsStore?.putSecret(KEY_TMDB_API_KEY, cleaned)
         tmdbLogoResolver = TmdbLogoResolver(
-            okHttpClient = resilientOkHttpClient,
             tmdbApiKey = cleaned
         )
         _heroClearLogos.value = emptyMap()
@@ -1559,10 +1545,9 @@ class WebplayMainViewModel(
                     (field.get(null) as? String)?.takeIf { it.isNotBlank() }
                 }.getOrNull()?.let { return it }
 
-                // 2. Tenta res/values/strings.xml (R.string.tmdb_api_key)
+                // 2. Leitura direta de R.string.tmdb_api_key (imune ao R8/ProGuard minify)
                 runCatching {
-                    val resId = context.resources.getIdentifier("tmdb_api_key", "string", context.packageName)
-                    if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+                    context.getString(com.clica.webplay.R.string.tmdb_api_key).trim().takeIf { it.isNotBlank() }
                 }.getOrNull()?.let { return it }
             }
             return ""

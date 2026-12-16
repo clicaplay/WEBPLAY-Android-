@@ -1,14 +1,18 @@
 package com.clica.webplay.data.remote
 
 import android.util.LruCache
+import com.clica.webplay.data.network.WebplayResilientDns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.util.Locale
 
+/**
+ * Resolve dinamicamente o ClearLogo transparente (PNG) de filmes e séries via API v3 do TMDB
+ * utilizando HttpURLConnection nativo + fallback DNS-over-HTTPS (sem dependências externas).
+ */
 class TmdbLogoResolver(
-    private val okHttpClient: OkHttpClient,
     private val tmdbApiKey: String
 ) {
     companion object {
@@ -38,62 +42,75 @@ class TmdbLogoResolver(
         val url = "$TMDB_BASE_URL/${mediaType.pathSegment}/$tmdbId/images" +
             "?api_key=$tmdbApiKey&include_image_language=pt-BR,pt,en,null"
 
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        runCatching {
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body?.string() ?: return@use null
-                val json = JSONObject(body)
-                val logos = json.optJSONArray("logos") ?: return@use null
-                if (logos.length() == 0) return@use null
-
-                data class CandidateLogo(
-                    val filePath: String,
-                    val isoLang: String?,
-                    val voteAverage: Double,
-                    val width: Int
-                )
-
-                val candidates = buildList {
-                    for (i in 0 until logos.length()) {
-                        val item = logos.optJSONObject(i) ?: continue
-                        val path = item.optString("file_path")
-                        if (path.isNullOrBlank() || path.endsWith(".svg", ignoreCase = true)) continue
-                        val lang = if (item.isNull("iso_639_1")) null else item.optString("iso_639_1")
-                        add(
-                            CandidateLogo(
-                                filePath = path,
-                                isoLang = lang,
-                                voteAverage = item.optDouble("vote_average", 0.0),
-                                width = item.optInt("width", 0)
-                            )
-                        )
-                    }
-                }
-
-                val best = candidates.sortedWith(
-                    compareBy<CandidateLogo>(
-                        {
-                            when (it.isoLang?.lowercase()) {
-                                "pt" -> 0
-                                "en" -> 1
-                                null, "" -> 2
-                                else -> 3
-                            }
-                        },
-                        { -it.voteAverage },
-                        { -it.width }
-                    )
-                ).firstOrNull()
-
-                best?.let { "$TMDB_IMAGE_ORIGINAL${it.filePath}" }
+        var conn: HttpURLConnection? = null
+        val resolvedUrl = try {
+            conn = WebplayResilientDns.openResilientConnection(
+                urlString = url,
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 10_000
+            ).apply {
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
             }
-        }.getOrNull().also { resolvedUrl ->
-            memoryCache.put(cacheKey, resolvedUrl ?: NO_LOGO_SENTINEL)
+
+            if (conn.responseCode !in 200..299) {
+                null
+            } else {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val logos = json.optJSONArray("logos")
+                if (logos == null || logos.length() == 0) {
+                    null
+                } else {
+                    data class CandidateLogo(
+                        val filePath: String,
+                        val isoLang: String?,
+                        val voteAverage: Double,
+                        val width: Int
+                    )
+
+                    val candidates = buildList {
+                        for (i in 0 until logos.length()) {
+                            val item = logos.optJSONObject(i) ?: continue
+                            val path = item.optString("file_path")
+                            if (path.isNullOrBlank() || path.endsWith(".svg", ignoreCase = true)) continue
+                            val lang = if (item.isNull("iso_639_1")) null else item.optString("iso_639_1")
+                            add(
+                                CandidateLogo(
+                                    filePath = path,
+                                    isoLang = lang,
+                                    voteAverage = item.optDouble("vote_average", 0.0),
+                                    width = item.optInt("width", 0)
+                                )
+                            )
+                        }
+                    }
+
+                    val best = candidates.sortedWith(
+                        compareBy<CandidateLogo>(
+                            {
+                                when (it.isoLang?.lowercase(Locale.ROOT)) {
+                                    "pt" -> 0
+                                    "en" -> 1
+                                    null, "" -> 2
+                                    else -> 3
+                                }
+                            },
+                            { -it.voteAverage },
+                            { -it.width }
+                        )
+                    ).firstOrNull()
+
+                    best?.let { "$TMDB_IMAGE_ORIGINAL${it.filePath}" }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
         }
+
+        memoryCache.put(cacheKey, resolvedUrl ?: NO_LOGO_SENTINEL)
+        resolvedUrl
     }
 }
