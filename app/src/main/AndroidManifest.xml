@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Permissões essenciais -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <!-- Suporte Híbrido: Android TV / TV Box + Smartphones / Tablets -->
     <uses-feature
@@ -22,17 +22,14 @@
         android:name=".WebplayApplication"
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="false"
         android:hardwareAccelerated="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/logo_clica"
         android:label="@string/app_name"
         android:largeHeap="true"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@drawable/logo_clica"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Webplay"
-        android:usesCleartextTraffic="true"
-        tools:targetApi="34">
+        android:theme="@style/Theme.WEBPLAY"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -42,7 +39,7 @@
             android:resizeableActivity="true"
             android:screenOrientation="unspecified"
             android:supportsPictureInPicture="true"
-            android:theme="@style/Theme.Webplay">
+            android:theme="@style/Theme.WEBPLAY">
 
             <!-- Launcher padrão (Smartphones, Tablets e TV Boxes AOSP) -->
             <intent-filter>
