@@ -1,3 +1,5 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@string/tmdb_api_key">
     <string name="app_name">WEBPLAY</string>
+    <string name="tmdb_api_key" translatable="false">294c7c49732fba128f8346c2773b60d4</string>
 </resources>
