@@ -265,9 +265,12 @@ fun EpgGuideScreen(
         programsByChannel = emptyMap()
         nextOffset = 0
         hasMore = true
-        runCatching { listState.scrollToItem(0) }
+        isLoading = true
         loadChannelsAndPrograms(reset = true)
         hasLoadedOnce = true
+        if (channels.isNotEmpty() && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            runCatching { listState.scrollToItem(0) }
+        }
     }
 
     LaunchedEffect(homeState.totalCatalogCount) {

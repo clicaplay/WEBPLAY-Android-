@@ -340,7 +340,7 @@ internal fun LiveChannelsScreen(
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var nextOffset by remember { mutableStateOf(0) }
     var loadGeneration by remember { mutableStateOf(0) }
-    var isLoading by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(true) }
     var hasMore by remember { mutableStateOf(true) }
     val pageSize = 60
     val firstChannelFocusRequester = remember { FocusRequester() }
@@ -396,9 +396,12 @@ internal fun LiveChannelsScreen(
         channels = emptyList()
         nextOffset = 0
         hasMore = true
-        runCatching { listState.scrollToItem(0) }
+        isLoading = true
         loadPage(reset = true)
         hasLoadedOnce = true
+        if (channels.isNotEmpty() && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            runCatching { listState.scrollToItem(0) }
+        }
     }
     LaunchedEffect(homeState.totalCatalogCount) {
         if (hasLoadedOnce && channels.isEmpty() && !isLoading && homeState.totalCatalogCount > 0) {
