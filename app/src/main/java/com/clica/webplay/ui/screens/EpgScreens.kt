@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -176,6 +177,7 @@ fun EpgGuideScreen(
     onBack: () -> Unit
 ) {
     val homeState by viewModel.uiState.collectAsState()
+    val parentalState by viewModel.parentalState.collectAsState()
     val epgSyncState by viewModel.epgSyncState.collectAsState()
 
     var selectedDayOffset by remember { mutableStateOf(0) }
@@ -183,10 +185,14 @@ fun EpgGuideScreen(
     var windowStartMs by remember { mutableStateOf(floorToHalfHour(System.currentTimeMillis())) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
+    val listState = rememberLazyListState()
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var programsByChannel by remember { mutableStateOf<Map<String, List<EpgProgramEntity>>>(emptyMap()) }
+    var nextOffset by remember { mutableStateOf(0) }
+    var loadGeneration by remember { mutableStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var hasMore by remember { mutableStateOf(true) }
+    val pageSize = 50
     var selectedProgramDetail by remember { mutableStateOf<Pair<MediaItemEntity, EpgProgramEntity>?>(null) }
 
     // Janela visível horizontal de 4 horas (8 blocos de 30 minutos)
@@ -210,30 +216,78 @@ fun EpgGuideScreen(
 
     suspend fun loadChannelsAndPrograms(reset: Boolean) {
         if (!reset && (isLoading || !hasMore)) return
-        isLoading = true
-        val offset = if (reset) 0 else channels.size
-        val page = viewModel.loadLiveChannelsPage(
-            serverId = selectedServerId,
-            category = null,
-            offset = offset,
-            limit = 30
-        )
-        val merged = if (reset) page else (channels + page).distinctBy {
-            it.logicalChannelKey.ifBlank { it.compositeId }
+        val myGen = if (reset) {
+            loadGeneration += 1
+            loadGeneration
+        } else {
+            loadGeneration
         }
-        channels = merged
-        hasMore = page.size >= 30
-        val newProgs = viewModel.loadGuideProgramsForChannels(
-            channels = if (reset) merged else page,
-            windowStartMs = windowStartMs,
-            windowEndMs = windowEndMs
-        )
-        programsByChannel = if (reset) newProgs else (programsByChannel + newProgs)
-        isLoading = false
+        isLoading = true
+        val offset = if (reset) 0 else nextOffset
+        try {
+            val page = viewModel.loadLiveChannelsPage(
+                serverId = selectedServerId,
+                category = null,
+                offset = offset,
+                limit = pageSize
+            )
+            if (myGen != loadGeneration) return
+            val merged = if (reset) {
+                page.distinctBy { it.logicalChannelKey.ifBlank { it.compositeId } }
+            } else {
+                (channels + page).distinctBy { it.logicalChannelKey.ifBlank { it.compositeId } }
+            }
+            channels = merged
+            nextOffset = offset + page.size
+            hasMore = page.size >= pageSize
+            val targetForProgs = if (reset) merged else page
+            val newProgs = if (targetForProgs.isNotEmpty()) {
+                viewModel.loadGuideProgramsForChannels(
+                    channels = targetForProgs,
+                    windowStartMs = windowStartMs,
+                    windowEndMs = windowEndMs
+                )
+            } else {
+                emptyMap()
+            }
+            if (myGen != loadGeneration) return
+            programsByChannel = if (reset) newProgs else (programsByChannel + newProgs)
+        } finally {
+            if (myGen == loadGeneration) {
+                isLoading = false
+            }
+        }
     }
 
-    LaunchedEffect(selectedServerId, homeState.totalCatalogCount) {
+    var hasLoadedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedServerId, parentalState.isLocked) {
+        channels = emptyList()
+        programsByChannel = emptyMap()
+        nextOffset = 0
+        hasMore = true
+        runCatching { listState.scrollToItem(0) }
         loadChannelsAndPrograms(reset = true)
+        hasLoadedOnce = true
+    }
+
+    LaunchedEffect(homeState.totalCatalogCount) {
+        if (hasLoadedOnce && channels.isEmpty() && !isLoading && homeState.totalCatalogCount > 0) {
+            loadChannelsAndPrograms(reset = true)
+        }
+    }
+
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = layoutInfo.totalItemsCount
+            totalItems > 0 && lastVisibleIndex >= totalItems - 10 && hasMore && !isLoading
+        }
+    }
+    LaunchedEffect(shouldLoadMore, nextOffset, selectedServerId) {
+        if (shouldLoadMore) {
+            loadChannelsAndPrograms(reset = false)
+        }
     }
 
     LaunchedEffect(windowStartMs, epgSyncState.isSyncing) {
@@ -437,13 +491,11 @@ fun EpgGuideScreen(
             } else null
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                itemsIndexed(channels, key = { _, ch -> "epg_${ch.compositeId}" }) { idx, channel ->
-                    if (idx >= channels.size - 6 && hasMore && !isLoading) {
-                        LaunchedEffect(channels.size) { loadChannelsAndPrograms(reset = false) }
-                    }
+                itemsIndexed(channels, key = { _, ch -> "epg_${ch.compositeId}" }) { _, channel ->
 
                     val channelPrograms = programsByChannel[channel.compositeId].orEmpty()
                     EpgChannelTimelineRow(

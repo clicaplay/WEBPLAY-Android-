@@ -322,6 +322,7 @@ internal fun LiveChannelsScreen(
     onBack: () -> Unit
 ) {
     val homeState by viewModel.uiState.collectAsState()
+    val parentalState by viewModel.parentalState.collectAsState()
     val epgNowNextMap by viewModel.epgNowNextMap.collectAsState()
     var epgClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
@@ -333,11 +334,15 @@ internal fun LiveChannelsScreen(
     }
     val configuration = LocalConfiguration.current
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
+    val listState = rememberLazyListState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
+    var nextOffset by remember { mutableStateOf(0) }
+    var loadGeneration by remember { mutableStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
+    val pageSize = 60
     val firstChannelFocusRequester = remember { FocusRequester() }
     val guideButtonFocusRequester = remember { FocusRequester() }
     val destaquesFocusRequester = remember { FocusRequester() }
@@ -353,32 +358,65 @@ internal fun LiveChannelsScreen(
 
     suspend fun loadPage(reset: Boolean) {
         if (!reset && (isLoading || !hasMore)) return
-        isLoading = true
-        val offset = if (reset) 0 else channels.size
-        val page = viewModel.loadLiveChannelsPage(
-            serverId = selectedServerId,
-            category = selectedCategory,
-            offset = offset,
-            limit = 40
-        )
-        channels = if (reset) page else (channels + page).distinctBy {
-            it.logicalChannelKey.ifBlank { it.compositeId }
+        val myGen = if (reset) {
+            loadGeneration += 1
+            loadGeneration
+        } else {
+            loadGeneration
         }
-        hasMore = page.size >= 40
-        isLoading = false
-        viewModel.loadEpgForChannels(page)
+        isLoading = true
+        val offset = if (reset) 0 else nextOffset
+        try {
+            val page = viewModel.loadLiveChannelsPage(
+                serverId = selectedServerId,
+                category = selectedCategory,
+                offset = offset,
+                limit = pageSize
+            )
+            if (myGen != loadGeneration) return
+            channels = if (reset) {
+                page.distinctBy { it.logicalChannelKey.ifBlank { it.compositeId } }
+            } else {
+                (channels + page).distinctBy { it.logicalChannelKey.ifBlank { it.compositeId } }
+            }
+            nextOffset = offset + page.size
+            hasMore = page.size >= pageSize
+            if (page.isNotEmpty()) {
+                viewModel.loadEpgForChannels(page)
+            }
+        } finally {
+            if (myGen == loadGeneration) {
+                isLoading = false
+            }
+        }
     }
 
     var hasLoadedOnce by remember { mutableStateOf(false) }
-    LaunchedEffect(selectedServerId, selectedCategory) {
+    LaunchedEffect(selectedServerId, selectedCategory, parentalState.isLocked) {
         channels = emptyList()
+        nextOffset = 0
         hasMore = true
+        runCatching { listState.scrollToItem(0) }
         loadPage(reset = true)
         hasLoadedOnce = true
     }
     LaunchedEffect(homeState.totalCatalogCount) {
-        if (hasLoadedOnce && channels.isEmpty() && homeState.totalCatalogCount > 0) {
+        if (hasLoadedOnce && channels.isEmpty() && !isLoading && homeState.totalCatalogCount > 0) {
             loadPage(reset = true)
+        }
+    }
+
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = layoutInfo.totalItemsCount
+            totalItems > 0 && lastVisibleIndex >= totalItems - 10 && hasMore && !isLoading
+        }
+    }
+    LaunchedEffect(shouldLoadMore, nextOffset, selectedServerId, selectedCategory) {
+        if (shouldLoadMore) {
+            loadPage(reset = false)
         }
     }
 
@@ -497,14 +535,12 @@ internal fun LiveChannelsScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(channels, key = { _, ch -> ch.compositeId }) { idx, ch ->
-                            if (idx >= channels.size - 6 && hasMore && !isLoading) {
-                                LaunchedEffect(channels.size) { loadPage(reset = false) }
-                            }
                             val isFav = viewModel.contentGroupKey(ch) in favoriteKeys
                             LiveChannelRowCard(
                                 channel = ch,
@@ -515,6 +551,21 @@ internal fun LiveChannelsScreen(
                                 onToggleFavorite = { onToggleFavorite(ch) },
                                 onClick = { onPlayChannel(ch) }
                             )
+                        }
+                        if (isLoading) {
+                            item(key = "channels_loading_footer") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = AccentRed,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
