@@ -1,5 +1,6 @@
 package com.clica.webplay.data.local
 
+import androidx.paging.PagingSource
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
@@ -305,6 +306,116 @@ interface MediaDao {
         hideAdult: Boolean
     ): Int
 
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
+        ORDER BY m.title ASC
+    """)
+    fun pagingCategoryAsc(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        hideAdult: Boolean
+    ): PagingSource<Int, MediaItemEntity>
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
+        ORDER BY m.title DESC
+    """)
+    fun pagingCategoryDesc(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        hideAdult: Boolean
+    ): PagingSource<Int, MediaItemEntity>
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND m.category = :category
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND (:type IS NULL OR m.type = :type)
+          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
+        GROUP BY CASE
+            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
+            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
+        END
+        ORDER BY m.rowid DESC
+    """)
+    fun pagingCategoryRecent(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        hideAdult: Boolean
+    ): PagingSource<Int, MediaItemEntity>
+
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN (
+            SELECT m2.compositeId AS bestId,
+                   MAX(m2.rating) AS bestRating
+            FROM media_items m2
+            INNER JOIN servers s2 ON m2.serverId = s2.id
+            WHERE s2.isActive = 1
+              AND (:hideAdult = 0 OR m2.isAdult = 0)
+              AND m2.category = :category
+              AND (:selectedServerId IS NULL OR m2.serverId = :selectedServerId)
+              AND (:type IS NULL OR m2.type = :type)
+              AND (:searchPattern = '' OR m2.normalizedTitle LIKE :searchPattern)
+            GROUP BY CASE
+                WHEN m2.type = 'LIVE_CHANNEL' AND m2.logicalChannelKey != '' THEN 'live_' || m2.logicalChannelKey
+                ELSE COALESCE(m2.tmdbId, m2.normalizedTitle || '_' || m2.type)
+            END
+        ) best ON m.compositeId = best.bestId
+        ORDER BY
+            CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
+            m.rating DESC,
+            m.title ASC
+    """)
+    fun pagingCategoryTopRated(
+        category: String,
+        selectedServerId: Long?,
+        type: MediaType?,
+        searchPattern: String,
+        hideAdult: Boolean
+    ): PagingSource<Int, MediaItemEntity>
+
+    @Query("""
+        SELECT DISTINCT CASE WHEN m.logicalChannelName != '' THEN m.logicalChannelName ELSE m.title END
+        FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = 'LIVE_CHANNEL'
+          AND (:serverId IS NULL OR m.serverId = :serverId)
+    """)
+    suspend fun getActiveLiveChannelNames(serverId: Long?): List<String>
+
     @Query("SELECT * FROM media_items WHERE compositeId IN (:ids)")
     suspend fun getItemsByIds(ids: List<String>): List<MediaItemEntity>
 
@@ -408,7 +519,9 @@ interface MediaDao {
           AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:serverId IS NULL OR m.serverId = :serverId)
           AND (:type IS NULL OR m.type = :type)
-          AND (m.normalizedTitle LIKE :likePattern
+          AND (:categoryPattern = '' OR LOWER(m.category) LIKE :categoryPattern OR m.normalizedTitle LIKE :categoryPattern)
+          AND (:likePattern = ''
+               OR m.normalizedTitle LIKE :likePattern
                OR LOWER(m.logicalChannelName) LIKE :likePattern
                OR LOWER(m.category) LIKE :likePattern)
         GROUP BY CASE
@@ -416,13 +529,16 @@ interface MediaDao {
             ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
         END
         ORDER BY
-          CASE WHEN m.normalizedTitle LIKE :startsWithPattern THEN 0 ELSE 1 END,
+          CASE WHEN :startsWithPattern != '' AND m.normalizedTitle LIKE :startsWithPattern THEN 0 ELSE 1 END,
+          CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
+          m.rating DESC,
           m.title ASC
-        LIMIT 150
+        LIMIT 160
     """)
     fun globalSmartSearch(
         likePattern: String,
         startsWithPattern: String,
+        categoryPattern: String = "",
         type: MediaType?,
         serverId: Long?,
         hideAdult: Boolean

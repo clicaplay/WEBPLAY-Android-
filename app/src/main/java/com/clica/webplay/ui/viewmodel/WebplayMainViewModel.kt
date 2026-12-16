@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.CentralApiException
 import com.clica.webplay.data.remote.EpgTestResult
@@ -66,6 +70,7 @@ data class SearchUiState(
     val query: String = "",
     val selectedServerId: Long? = null,
     val selectedMediaType: MediaType? = null,
+    val selectedCategory: String? = null,
     val results: List<MediaItemEntity> = emptyList(),
     val isSearching: Boolean = false
 )
@@ -251,9 +256,60 @@ class WebplayMainViewModel(
     val categoryPageState = _categoryPageState.asStateFlow()
     private val pageSize = 40
 
+    /**
+     * Fluxo Paging 3 conectado diretamente ao Room para reciclar janelas de memória
+     * em categorias extensas sem acumular listas gigantes na RAM.
+     */
+    val categoryPagingFlow: Flow<PagingData<MediaItemEntity>> = combine(
+        _categoryPageState.map {
+            CategoryPagingKey(
+                categoryName = it.categoryName,
+                mediaType = it.mediaType,
+                serverId = it.serverId,
+                searchQuery = it.searchQuery,
+                sortOrder = it.sortOrder
+            )
+        }.distinctUntilChanged(),
+        parentalState.map { it.isLocked }.distinctUntilChanged()
+    ) { key, hideAdult ->
+        key to hideAdult
+    }.flatMapLatest { (key, hideAdult) ->
+        if (key.categoryName.isBlank()) {
+            flowOf(PagingData.empty())
+        } else {
+            val normalized = IptvApiService.normalize(key.searchQuery)
+            val pattern = if (normalized.isBlank()) "" else "%${normalized.replace(" ", "%")}%"
+            Pager(
+                config = PagingConfig(
+                    pageSize = pageSize,
+                    prefetchDistance = 12,
+                    initialLoadSize = 60,
+                    enablePlaceholders = false
+                ),
+                pagingSourceFactory = {
+                    when (key.sortOrder) {
+                        CategorySortOrder.ALPHA_ASC -> repository.mediaDao.pagingCategoryAsc(
+                            key.categoryName, key.serverId, key.mediaType, pattern, hideAdult
+                        )
+                        CategorySortOrder.ALPHA_DESC -> repository.mediaDao.pagingCategoryDesc(
+                            key.categoryName, key.serverId, key.mediaType, pattern, hideAdult
+                        )
+                        CategorySortOrder.RECENT -> repository.mediaDao.pagingCategoryRecent(
+                            key.categoryName, key.serverId, key.mediaType, pattern, hideAdult
+                        )
+                        CategorySortOrder.TOP_RATED -> repository.mediaDao.pagingCategoryTopRated(
+                            key.categoryName, key.serverId, key.mediaType, pattern, hideAdult
+                        )
+                    }
+                }
+            ).flow
+        }
+    }.cachedIn(viewModelScope)
+
     private val _searchQuery = MutableStateFlow("")
     private val _searchServerId = MutableStateFlow<Long?>(null)
     private val _searchMediaType = MutableStateFlow<MediaType?>(null)
+    private val _searchCategory = MutableStateFlow<String?>(null)
 
     private val _favTypeFilter = MutableStateFlow<MediaType?>(null)
     private val _favSearchQuery = MutableStateFlow("")
@@ -570,27 +626,32 @@ class WebplayMainViewModel(
         _searchQuery.debounce(260),
         _searchServerId,
         _searchMediaType,
+        _searchCategory,
         parentalState.map { it.isLocked }.distinctUntilChanged()
-    ) { query, serverId, mediaType, hideAdult ->
-        SearchQueryParams(query, serverId, mediaType, hideAdult)
+    ) { query, serverId, mediaType, category, hideAdult ->
+        SearchQueryParams(query, serverId, mediaType, category, hideAdult)
     }.flatMapLatest { params ->
         val normalized = IptvApiService.normalize(params.query)
-        if (normalized.isBlank()) {
+        val normalizedCat = params.category?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
+        if (normalized.isBlank() && normalizedCat.isBlank()) {
             flowOf(
                 SearchUiState(
                     query = params.query,
                     selectedServerId = params.serverId,
                     selectedMediaType = params.mediaType,
+                    selectedCategory = params.category,
                     results = emptyList(),
                     isSearching = false
                 )
             )
         } else {
-            val likePattern = "%${normalized.replace(" ", "%")}%"
-            val startsWithPattern = "$normalized%"
+            val likePattern = if (normalized.isBlank()) "" else "%${normalized.replace(" ", "%")}%"
+            val startsWithPattern = if (normalized.isBlank()) "" else "$normalized%"
+            val categoryPattern = if (normalizedCat.isBlank()) "" else "%${normalizedCat.replace(" ", "%")}%"
             repository.mediaDao.globalSmartSearch(
                 likePattern = likePattern,
                 startsWithPattern = startsWithPattern,
+                categoryPattern = categoryPattern,
                 type = params.mediaType,
                 serverId = params.serverId,
                 hideAdult = params.hideAdult
@@ -599,6 +660,7 @@ class WebplayMainViewModel(
                     query = params.query,
                     selectedServerId = params.serverId,
                     selectedMediaType = params.mediaType,
+                    selectedCategory = params.category,
                     results = list,
                     isSearching = false
                 )
@@ -1091,8 +1153,13 @@ class WebplayMainViewModel(
         _searchMediaType.value = type
     }
 
+    fun selectSearchCategory(category: String?) {
+        _searchCategory.value = category?.takeIf { it.isNotBlank() }
+    }
+
     fun clearSearch() {
         _searchQuery.value = ""
+        _searchCategory.value = null
     }
 
     fun loadVodInfo(serverId: Long, vodId: String, forceRefresh: Boolean = false) {
@@ -1525,7 +1592,16 @@ class WebplayMainViewModel(
         val query: String,
         val serverId: Long?,
         val mediaType: MediaType?,
+        val category: String?,
         val hideAdult: Boolean
+    )
+
+    private data class CategoryPagingKey(
+        val categoryName: String,
+        val mediaType: MediaType?,
+        val serverId: Long?,
+        val searchQuery: String,
+        val sortOrder: CategorySortOrder
     )
 
     companion object {

@@ -7,14 +7,14 @@ plugins {
 
 android {
     namespace = "com.clica.webplay"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.clica.webplay"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.1.4"
+        versionCode = 7
+        versionName = "1.1.5"
     }
 
     signingConfigs {
@@ -61,7 +61,7 @@ android {
 }
 
 dependencies {
-    // Compose BOM 2024.12.01 (Jetpack Compose 1.7.6 + Material3 1.3.1 — ganho expressivo de fluidez e RAM)
+    // Compose BOM 2024.12.01 (Jetpack Compose 1.7.6 + Material3 1.3.1)
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.13.1")
@@ -74,23 +74,29 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Profile Installer (AOT / Baseline Profiles — reduz travamentos no startup e nos primeiros scrolls)
+    // Profile Installer (AOT / Baseline Profiles)
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
 
-    // Room Database
+    // Room Database + Paging 3
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+    implementation("androidx.room:room-paging:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    // ExoPlayer / Media3 (Reprodução de Streams IPTV)
-    val media3Version = "1.4.0"
+    val pagingVersion = "3.3.5"
+    implementation("androidx.paging:paging-runtime-ktx:$pagingVersion")
+    implementation("androidx.paging:paging-compose:$pagingVersion")
+
+    // ExoPlayer / Media3 1.5.1 (Maior estabilidade HLS/MPEG-TS e decoders de TV Box)
+    val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
 
-    // Imagens (Posters)
+    // Imagens (Posters) + Palette (Tintura Ambiente Dinâmica)
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.palette:palette-ktx:1.0.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

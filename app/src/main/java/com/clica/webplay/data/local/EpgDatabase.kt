@@ -135,6 +135,15 @@ interface EpgDao {
     @Query("DELETE FROM epg_channel_links WHERE serverId = :serverId")
     suspend fun deleteChannelLinksForServer(serverId: Long)
 
+    @Query("SELECT DISTINCT epgChannelId FROM epg_channel_links WHERE (:serverId IS NULL OR serverId = :serverId) AND epgChannelId != ''")
+    suspend fun getActiveLinkedChannelIds(serverId: Long?): List<String>
+
+    @Query("SELECT DISTINCT tvgName FROM epg_channel_links WHERE (:serverId IS NULL OR serverId = :serverId) AND tvgName != ''")
+    suspend fun getActiveLinkedTvgNames(serverId: Long?): List<String>
+
+    @Query("SELECT DISTINCT tvgChno FROM epg_channel_links WHERE (:serverId IS NULL OR serverId = :serverId) AND tvgChno != ''")
+    suspend fun getActiveLinkedChannelNumbers(serverId: Long?): List<String>
+
     // --- Metadados de canais XMLTV ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChannelMeta(items: List<EpgChannelMetaEntity>)

@@ -116,6 +116,19 @@ internal fun SmartSearchScreen(
     val context = LocalContext.current
     val rawQuery by viewModel.rawSearchQuery.collectAsState()
     val searchState by viewModel.searchUiState.collectAsState()
+    val homeState by viewModel.uiState.collectAsState()
+    val quickGenres = remember(homeState.categories) {
+        val curated = listOf(
+            "Ação", "Comédia", "Terror", "Suspense", "Animação",
+            "Infantil", "Drama", "Ficção", "Documentário", "Esportes",
+            "4K", "Dublado", "Legendado"
+        )
+        val dynamicCats = homeState.categories
+            .map { it.category.trim() }
+            .filter { it.length in 3..26 }
+            .take(10)
+        (curated + dynamicCats).distinctBy { it.lowercase() }
+    }
     val uiPrefs = remember(context) {
         context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
     }
@@ -204,6 +217,31 @@ internal fun SmartSearchScreen(
             }
         }
 
+        Spacer(Modifier.height(6.dp))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "genre_all") {
+                PremiumFilterPill(
+                    text = "Todos Gêneros",
+                    selected = searchState.selectedCategory == null,
+                    onClick = { viewModel.selectSearchCategory(null) }
+                )
+            }
+            items(quickGenres, key = { "genre_$it" }) { genre ->
+                val isSelected = searchState.selectedCategory.equals(genre, ignoreCase = true)
+                PremiumFilterPill(
+                    text = genre,
+                    selected = isSelected,
+                    onClick = {
+                        viewModel.selectSearchCategory(if (isSelected) null else genre)
+                    }
+                )
+            }
+        }
+
         if (servers.size > 1) {
             Spacer(Modifier.height(6.dp))
             LazyRow(
@@ -229,7 +267,9 @@ internal fun SmartSearchScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        if (rawQuery.isBlank()) {
+        val hasActiveSearchFilter = rawQuery.isNotBlank() || !searchState.selectedCategory.isNullOrBlank()
+
+        if (!hasActiveSearchFilter) {
             if (recentSearches.isNotEmpty()) {
                 Column(
                     modifier = Modifier
@@ -279,8 +319,15 @@ internal fun SmartSearchScreen(
             }
         } else if (searchState.results.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val filterDesc = buildString {
+                    if (rawQuery.isNotBlank()) append("\"${rawQuery.trim()}\"")
+                    if (!searchState.selectedCategory.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" • ")
+                        append("gênero ${searchState.selectedCategory}")
+                    }
+                }
                 Text(
-                    text = "Nenhum resultado encontrado para \"${rawQuery.trim()}\".",
+                    text = "Nenhum resultado encontrado para $filterDesc.",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )

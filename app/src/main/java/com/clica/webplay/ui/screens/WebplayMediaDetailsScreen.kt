@@ -68,7 +68,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.palette.graphics.Palette
+import coil.Coil
+import coil.request.SuccessResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -199,8 +206,59 @@ internal fun MediaDetailsScreen(
         }
     }
 
+    var extractedAmbientColor by remember(mediaItem.compositeId) { mutableStateOf(BgGraphite) }
+    LaunchedEffect(bannerUrl) {
+        val url = bannerUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val tinted = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(120, 120)
+                    .allowHardware(false)
+                    .build()
+                val res = Coil.imageLoader(context).execute(req)
+                val bmp = (res as? SuccessResult)?.drawable?.toBitmap() ?: return@runCatching null
+                val palette = Palette.from(bmp).maximumColorCount(12).generate()
+                val swatch = palette.darkVibrantSwatch
+                    ?: palette.vibrantSwatch
+                    ?: palette.darkMutedSwatch
+                    ?: palette.mutedSwatch
+                swatch?.rgb?.let { rgb ->
+                    val raw = Color(rgb)
+                    if (raw.luminance() > 0.35f) {
+                        Color(
+                            red = raw.red * 0.45f,
+                            green = raw.green * 0.45f,
+                            blue = raw.blue * 0.45f,
+                            alpha = 1f
+                        )
+                    } else {
+                        raw
+                    }
+                }
+            }.getOrNull()
+        }
+        if (tinted != null) {
+            extractedAmbientColor = tinted
+        }
+    }
+
+    val animatedAmbientColor by animateColorAsState(
+        targetValue = extractedAmbientColor,
+        animationSpec = tween(450),
+        label = "detailsAmbientTint"
+    )
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(BgDeepBlack),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to animatedAmbientColor.copy(alpha = 0.34f),
+                    0.42f to BgDeepBlack,
+                    1.0f to BgDeepBlack
+                )
+            ),
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         item {
@@ -226,8 +284,8 @@ internal fun MediaDetailsScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.45f),
-                                0.65f to Color.Black.copy(alpha = 0.55f),
+                                0.0f to animatedAmbientColor.copy(alpha = 0.42f),
+                                0.60f to Color.Black.copy(alpha = 0.56f),
                                 1.0f to BgDeepBlack
                             )
                         )

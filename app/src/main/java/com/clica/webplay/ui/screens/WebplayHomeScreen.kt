@@ -75,6 +75,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.itemKey
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.clica.webplay.data.local.CategoryCountItem
@@ -872,11 +875,14 @@ internal fun CategoryFullGridScreen(
     onServerChange: (Long?) -> Unit,
     onLoadMore: () -> Unit,
     onSelectItem: (MediaItemEntity) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    pagedItems: LazyPagingItems<MediaItemEntity>? = null
 ) {
     val gridState = rememberLazyGridState()
-    val shouldLoadMore by remember {
+    val usePaging3 = pagedItems != null
+    val shouldLoadMore by remember(usePaging3) {
         derivedStateOf {
+            if (usePaging3) return@derivedStateOf false
             val layoutInfo = gridState.layoutInfo
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val totalItems = layoutInfo.totalItemsCount
@@ -887,6 +893,9 @@ internal fun CategoryFullGridScreen(
     LaunchedEffect(shouldLoadMore) {
         if (shouldLoadMore) onLoadMore()
     }
+
+    val loadedCount = pagedItems?.itemCount ?: pageState.items.size
+    val totalCountDisplay = maxOf(pageState.totalCount, loadedCount)
 
     Column(
         modifier = Modifier
@@ -914,7 +923,11 @@ internal fun CategoryFullGridScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${pageState.items.size} de ${pageState.totalCount} itens carregados",
+                    text = if (totalCountDisplay > 0) {
+                        "$loadedCount de $totalCountDisplay itens"
+                    } else {
+                        "Carregando catálogo..."
+                    },
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
@@ -988,7 +1001,14 @@ internal fun CategoryFullGridScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        if (pageState.items.isEmpty() && !pageState.isLoading) {
+        val isPagingInitialLoading = pagedItems?.loadState?.refresh is LoadState.Loading
+        val isEmptyResult = if (pagedItems != null) {
+            pagedItems.itemCount == 0 && !isPagingInitialLoading
+        } else {
+            pageState.items.isEmpty() && !pageState.isLoading
+        }
+
+        if (isEmptyResult) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Nenhum conteúdo encontrado nesta categoria.", color = TextSecondary)
             }
@@ -1001,22 +1021,50 @@ internal fun CategoryFullGridScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(pageState.items, key = { it.compositeId }) { item ->
-                    PosterMediaCard(
-                        item = item,
-                        onClick = { onSelectItem(item) }
-                    )
-                }
+                if (pagedItems != null) {
+                    items(
+                        count = pagedItems.itemCount,
+                        key = pagedItems.itemKey { it.compositeId }
+                    ) { index ->
+                        val item = pagedItems[index]
+                        if (item != null) {
+                            PosterMediaCard(
+                                item = item,
+                                onClick = { onSelectItem(item) }
+                            )
+                        }
+                    }
 
-                if (pageState.isLoading) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = AccentRed, modifier = Modifier.size(28.dp))
+                    if (isPagingInitialLoading || pagedItems.loadState.append is LoadState.Loading) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = AccentRed, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    }
+                } else {
+                    items(pageState.items, key = { it.compositeId }) { item ->
+                        PosterMediaCard(
+                            item = item,
+                            onClick = { onSelectItem(item) }
+                        )
+                    }
+
+                    if (pageState.isLoading) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = AccentRed, modifier = Modifier.size(28.dp))
+                            }
                         }
                     }
                 }

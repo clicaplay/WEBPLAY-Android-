@@ -31,8 +31,32 @@ data class EpgTestResult(
 
 data class EpgParseSummary(
     val channelsCount: Int,
-    val programsCount: Int
+    val programsCount: Int,
+    val skippedProgramsCount: Int = 0,
+    val isIncrementalFiltered: Boolean = false
 )
+
+/**
+ * Filtro incremental de canais ativos no catálogo local para descartar
+ * canais e programas inexistentes na lista IPTV durante o streaming XMLTV.
+ */
+data class ActiveEpgChannelFilter(
+    val allowedNormalizedIds: Set<String> = emptySet(),
+    val allowedNormalizedNames: Set<String> = emptySet(),
+    val allowedChannelNumbers: Set<String> = emptySet()
+) {
+    val isActive: Boolean
+        get() = allowedNormalizedIds.isNotEmpty() ||
+            allowedNormalizedNames.isNotEmpty() ||
+            allowedChannelNumbers.isNotEmpty()
+
+    fun matchesChannel(normalizedId: String, normalizedName: String, channelNumber: String): Boolean {
+        if (!isActive) return true
+        return (normalizedId.isNotBlank() && normalizedId in allowedNormalizedIds) ||
+            (normalizedName.isNotBlank() && normalizedName in allowedNormalizedNames) ||
+            (channelNumber.isNotBlank() && channelNumber in allowedChannelNumbers)
+    }
+}
 
 data class M3uEpgAttributes(
     val tvgId: String,
@@ -123,6 +147,7 @@ class XmltvEpgService {
         sourceId: Long,
         rawUrl: String,
         syncRunId: Long,
+        activeChannelFilter: ActiveEpgChannelFilter? = null,
         onChannelBatch: suspend (List<EpgChannelMetaEntity>) -> Unit,
         onProgramBatch: suspend (List<EpgProgramEntity>) -> Unit,
         onProgress: (channels: Int, programs: Int) -> Unit = { _, _ -> }
@@ -133,11 +158,15 @@ class XmltvEpgService {
         val programBatch = ArrayList<EpgProgramEntity>(500)
         var channelsCount = 0
         var programsCount = 0
+        var skippedProgramsCount = 0
+
+        val useIncrementalFilter = activeChannelFilter?.isActive == true
+        val matchedChannelIds = HashSet<String>(512)
 
         val nowMs = System.currentTimeMillis()
-        // Mantém programas das últimas 2 horas até 7 dias à frente para otimizar armazenamento e RAM
-        val minEndMs = nowMs - 2L * 3600_000L
-        val maxStartMs = nowMs + 7L * 24L * 3600_000L
+        // Janela otimizada: últimos 30 minutos até 5 dias à frente
+        val minEndMs = nowMs - 30L * 60_000L
+        val maxStartMs = nowMs + 5L * 24L * 3600_000L
 
         try {
             conn = openWithFallback(urlStr, readTimeoutMs = 120_000)
@@ -228,28 +257,44 @@ class XmltvEpgService {
                                 insideChannel = false
                                 if (chId.isNotBlank()) {
                                     val finalDisplay = chName.ifBlank { chId }
-                                    channelBatch.add(
-                                        EpgChannelMetaEntity(
-                                            sourceId = sourceId,
-                                            xmltvChannelId = chId,
-                                            normalizedId = normalizeId(chId),
-                                            displayName = finalDisplay,
-                                            normalizedName = normalizeName(finalDisplay),
-                                            channelNumber = chNumber,
-                                            iconUrl = chIcon,
-                                            syncRunId = syncRunId
+                                    val normId = normalizeId(chId)
+                                    val normName = normalizeName(finalDisplay)
+                                    val isRelevantChannel = !useIncrementalFilter ||
+                                        activeChannelFilter!!.matchesChannel(normId, normName, chNumber)
+
+                                    if (isRelevantChannel) {
+                                        matchedChannelIds.add(normId)
+                                        channelBatch.add(
+                                            EpgChannelMetaEntity(
+                                                sourceId = sourceId,
+                                                xmltvChannelId = chId,
+                                                normalizedId = normId,
+                                                displayName = finalDisplay,
+                                                normalizedName = normName,
+                                                channelNumber = chNumber,
+                                                iconUrl = chIcon,
+                                                syncRunId = syncRunId
+                                            )
                                         )
-                                    )
-                                    channelsCount++
-                                    if (channelBatch.size >= 300) {
-                                        onChannelBatch(channelBatch.toList())
-                                        channelBatch.clear()
-                                        onProgress(channelsCount, programsCount)
+                                        channelsCount++
+                                        if (channelBatch.size >= 300) {
+                                            onChannelBatch(channelBatch.toList())
+                                            channelBatch.clear()
+                                            onProgress(channelsCount, programsCount)
+                                        }
                                     }
                                 }
                             } else if (tag == "programme" && insideProgramme) {
                                 insideProgramme = false
-                                if (progChannelId.isNotBlank() &&
+                                val normProgChannelId = normalizeId(progChannelId)
+                                val channelAllowed = !useIncrementalFilter ||
+                                    matchedChannelIds.isEmpty() ||
+                                    normProgChannelId in matchedChannelIds ||
+                                    normProgChannelId in activeChannelFilter!!.allowedNormalizedIds
+
+                                if (!channelAllowed) {
+                                    skippedProgramsCount++
+                                } else if (progChannelId.isNotBlank() &&
                                     progTitle.isNotBlank() &&
                                     progStartMs > 0L &&
                                     progEndMs > progStartMs &&
@@ -260,7 +305,7 @@ class XmltvEpgService {
                                         EpgProgramEntity(
                                             sourceId = sourceId,
                                             xmltvChannelId = progChannelId,
-                                            normalizedChannelId = normalizeId(progChannelId),
+                                            normalizedChannelId = normProgChannelId,
                                             title = progTitle,
                                             description = progDesc,
                                             category = progCat,
@@ -296,7 +341,7 @@ class XmltvEpgService {
             if (channelsCount == 0 && programsCount == 0) {
                 throw IllegalStateException("O arquivo XMLTV não retornou nenhum canal ou programa válido.")
             }
-            EpgParseSummary(channelsCount, programsCount)
+            EpgParseSummary(channelsCount, programsCount, skippedProgramsCount, useIncrementalFilter && matchedChannelIds.isNotEmpty())
         } finally {
             conn?.disconnect()
         }

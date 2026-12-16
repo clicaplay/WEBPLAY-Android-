@@ -31,7 +31,12 @@ class WebplayApplication : Application() {
 
     val epgRepository: EpgRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         isEpgRepoInitialized = true
-        EpgRepository(epgDatabase.epgDao())
+        EpgRepository(
+            epgDao = epgDatabase.epgDao(),
+            activeLiveChannelNamesProvider = { srvId ->
+                database.mediaDao().getActiveLiveChannelNames(srvId)
+            }
+        )
     }
 
     val sourceRepository: SourceRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

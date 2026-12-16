@@ -106,6 +106,7 @@ import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.clica.webplay.ui.components.WebplayDestination
 import com.clica.webplay.ui.components.WebplayNavigationRail
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
@@ -506,6 +507,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             }
                             else -> {
                                 val catPageState by viewModel.categoryPageState.collectAsState()
+                                val categoryPagedItems = viewModel.categoryPagingFlow.collectAsLazyPagingItems()
                                 if (activeCategoryName != null) {
                                     CategoryFullGridScreen(
                                         pageState = catPageState,
@@ -515,7 +517,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         onServerChange = viewModel::updateCategoryServerFilter,
                                         onLoadMore = { viewModel.loadNextCategoryPage(reset = false) },
                                         onSelectItem = { handleItemClick(it) },
-                                        onBack = { activeCategoryName = null }
+                                        onBack = { activeCategoryName = null },
+                                        pagedItems = categoryPagedItems
                                     )
                                 } else {
                                     val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()

@@ -1,6 +1,7 @@
 package com.clica.webplay.data.repository
 
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.ActiveEpgChannelFilter
 import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.XmltvEpgService
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,8 @@ data class EpgSyncUiState(
  */
 class EpgRepository(
     private val epgDao: EpgDao,
-    private val xmltvService: XmltvEpgService = XmltvEpgService()
+    private val xmltvService: XmltvEpgService = XmltvEpgService(),
+    private val activeLiveChannelNamesProvider: (suspend (Long?) -> List<String>)? = null
 ) {
     val sourcesFlow: Flow<List<EpgSourceEntity>> = epgDao.observeAllSources()
 
@@ -186,10 +188,12 @@ class EpgRepository(
         )
 
         return@withContext try {
+            val incrementalFilter = buildActiveChannelFilter(source.serverId)
             val summary = xmltvService.streamParseXmltv(
                 sourceId = sourceId,
                 rawUrl = source.url,
                 syncRunId = syncRunId,
+                activeChannelFilter = incrementalFilter,
                 onChannelBatch = { batch -> epgDao.upsertChannelMeta(batch) },
                 onProgramBatch = { batch -> epgDao.insertPrograms(batch) },
                 onProgress = { ch, pr ->
@@ -205,12 +209,13 @@ class EpgRepository(
             // Validação concluída: remove apenas os registros antigos desta fonte e expirados
             epgDao.deleteOldPrograms(sourceId, syncRunId)
             epgDao.deleteOldChannelMeta(sourceId, syncRunId)
-            epgDao.deleteExpiredPrograms(System.currentTimeMillis() - 2L * 3600_000L)
+            epgDao.deleteExpiredPrograms(System.currentTimeMillis() - 30L * 60_000L)
 
+            val incrementalTag = if (summary.isIncrementalFiltered) " • incremental" else ""
             epgDao.updateSourceSyncStatus(
                 sourceId = sourceId,
                 status = "OK",
-                message = "${summary.channelsCount} canais • ${summary.programsCount} programas",
+                message = "${summary.channelsCount} canais • ${summary.programsCount} programas$incrementalTag",
                 updatedAt = System.currentTimeMillis(),
                 channelsCount = summary.channelsCount,
                 programsCount = summary.programsCount
@@ -241,6 +246,42 @@ class EpgRepository(
         } finally {
             syncingSourceLocks.remove(sourceId)
         }
+    }
+
+    private suspend fun buildActiveChannelFilter(serverId: Long?): ActiveEpgChannelFilter? {
+        return runCatching {
+            val linkedIds = epgDao.getActiveLinkedChannelIds(serverId)
+                .map { XmltvEpgService.normalizeId(it) }
+                .filter { it.isNotBlank() }
+                .toHashSet()
+            val linkedNames = epgDao.getActiveLinkedTvgNames(serverId)
+                .map { XmltvEpgService.normalizeName(it) }
+                .filter { it.length >= 2 }
+                .toHashSet()
+            val catalogNames = activeLiveChannelNamesProvider?.invoke(serverId).orEmpty()
+                .map { XmltvEpgService.normalizeName(it) }
+                .filter { it.length >= 2 }
+                .toHashSet()
+            val linkedNumbers = if (serverId != null) {
+                epgDao.getActiveLinkedChannelNumbers(serverId)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .toHashSet()
+            } else {
+                emptySet()
+            }
+
+            val allNames = linkedNames + catalogNames
+            if (linkedIds.isEmpty() && allNames.isEmpty() && linkedNumbers.isEmpty()) {
+                null
+            } else {
+                ActiveEpgChannelFilter(
+                    allowedNormalizedIds = linkedIds,
+                    allowedNormalizedNames = allNames,
+                    allowedChannelNumbers = linkedNumbers
+                )
+            }
+        }.getOrNull()
     }
 
     /**
