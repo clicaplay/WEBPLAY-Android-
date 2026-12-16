@@ -101,6 +101,364 @@ data class SeriesInfoResult(
     val seasons: List<SeriesSeasonGroup>
 )
 
+object PortugueseTextSanitizer {
+    private const val WB_START = "(?<![A-Za-zÀ-ÿ0-9_])"
+    private const val WB_END = "(?![A-Za-zÀ-ÿ0-9_])"
+
+    private val htmlEntities = listOf(
+        "&quot;" to "\"", "&amp;" to "&", "&apos;" to "'",
+        "&#39;" to "'", "&#039;" to "'", "&lt;" to "<", "&gt;" to ">",
+        "&nbsp;" to " ", "&ndash;" to "–", "&mdash;" to "—",
+        "&hellip;" to "…", "&ldquo;" to "“", "&rdquo;" to "”",
+        "&lsquo;" to "‘", "&rsquo;" to "’",
+        "&ccedil;" to "ç", "&Ccedil;" to "Ç",
+        "&atilde;" to "ã", "&Atilde;" to "Ã",
+        "&otilde;" to "õ", "&Otilde;" to "Õ",
+        "&aacute;" to "á", "&Aacute;" to "Á",
+        "&acirc;" to "â", "&Acirc;" to "Â",
+        "&agrave;" to "à", "&Agrave;" to "À",
+        "&eacute;" to "é", "&Eacute;" to "É",
+        "&ecirc;" to "ê", "&Ecirc;" to "Ê",
+        "&iacute;" to "í", "&Iacute;" to "Í",
+        "&oacute;" to "ó", "&Oacute;" to "Ó",
+        "&ocirc;" to "ô", "&Ocirc;" to "Ô",
+        "&uacute;" to "ú", "&Uacute;" to "Ú",
+        "&uuml;" to "ü", "&Uuml;" to "Ü"
+    )
+
+    private val mojibakePairs = listOf(
+        "Ã§" to "ç", "Ã‡" to "Ç",
+        "Ã£" to "ã", "Ãƒ" to "Ã",
+        "Ãµ" to "õ", "Ã•" to "Õ",
+        "Ã¡" to "á", "Ã\u0081" to "Á",
+        "Ã©" to "é", "Ã‰" to "É",
+        "Ã­" to "í", "Ã\u008d" to "Í",
+        "Ã³" to "ó", "Ã“" to "Ó",
+        "Ãº" to "ú", "Ãš" to "Ú",
+        "Ã¢" to "â", "Ã‚" to "Â",
+        "Ãª" to "ê", "ÃŠ" to "Ê",
+        "Ã´" to "ô", "Ã”" to "Ô",
+        "Ã " to "à", "Ã€" to "À",
+        "Ã¼" to "ü", "Ãœ" to "Ü",
+        "â€“" to "–", "â€”" to "—",
+        "â€œ" to "“", "â€\u009d" to "”",
+        "â€˜" to "‘", "â€™" to "’",
+        "â€¦" to "…",
+        "Âº" to "º", "Âª" to "ª", "Â°" to "°"
+    )
+
+    private data class ReplacementRule(
+        val regex: Regex,
+        val transform: (MatchResult) -> String
+    )
+
+    private fun preserveCase(replacement: String, originalToken: String): String {
+        val letters = originalToken.filter { it.isLetter() }
+        if (letters.isEmpty()) return replacement
+        if (letters.length > 1 && letters.all { it.isUpperCase() }) {
+            return replacement.uppercase(Locale("pt", "BR"))
+        }
+        if (letters.first().isUpperCase()) {
+            return replacement.replaceFirstChar { it.titlecase(Locale("pt", "BR")) }
+        }
+        return replacement
+    }
+
+    private fun rule(pattern: String, transform: (MatchResult) -> String): ReplacementRule {
+        return ReplacementRule(Regex(pattern, RegexOption.IGNORE_CASE), transform)
+    }
+
+    private val wordRules: List<ReplacementRule> by lazy {
+        listOf(
+            // 1. Duplo '??' ou 'ç?' / 'c?' em -ção / -ções
+            rule("${WB_START}([a-zà-ÿ]+?)(?:ç\\?|c\\?|\\?\\?)o${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ção", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]+?)(?:ç\\?|c\\?|\\?\\?)es${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ções", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]+?)\\?ões${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ções", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]+?)\\?oes${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ções", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]+?)\\?ao${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ção", m.value)
+            },
+
+            // 2. Palavras exatas de alta frequência com '?'
+            rule("${WB_START}(detr|atr)\\?s${WB_END}") { m -> preserveCase("${m.groupValues[1]}ás", m.value) },
+            rule("${WB_START}ap\\?s${WB_END}") { m -> preserveCase("após", m.value) },
+            rule("${WB_START}atrav\\?s${WB_END}") { m -> preserveCase("através", m.value) },
+            rule("${WB_START}voc\\?(s?)${WB_END}") { m -> preserveCase("você${m.groupValues[1]}", m.value) },
+            rule("${WB_START}tamb\\?m${WB_END}") { m -> preserveCase("também", m.value) },
+            rule("${WB_START}al\\?m${WB_END}") { m -> preserveCase("além", m.value) },
+            rule("${WB_START}aqu\\?m${WB_END}") { m -> preserveCase("aquém", m.value) },
+            rule("${WB_START}por\\?m${WB_END}") { m -> preserveCase("porém", m.value) },
+            rule("${WB_START}ningu\\?m${WB_END}") { m -> preserveCase("ninguém", m.value) },
+            rule("${WB_START}algu\\?m${WB_END}") { m -> preserveCase("alguém", m.value) },
+            rule("${WB_START}ref\\?m${WB_END}") { m -> preserveCase("refém", m.value) },
+            rule("${WB_START}armaz\\?m${WB_END}") { m -> preserveCase("armazém", m.value) },
+            rule("${WB_START}parab\\?ns${WB_END}") { m -> preserveCase("parabéns", m.value) },
+            rule("${WB_START}(cont|mant|det|obt|ret|entret|interv|prov|conv)\\?m${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ém", m.value)
+            },
+            rule("${WB_START}(ser|est|ter|far|ir|dar|vir|haver|poder|saber|querer|dever|fazer|dizer|trazer)\\?(s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}á${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}j\\?${WB_END}") { m -> preserveCase("já", m.value) },
+            rule("${WB_START}l\\?${WB_END}") { m -> preserveCase("lá", m.value) },
+            rule("${WB_START}c\\?${WB_END}") { m -> preserveCase("cá", m.value) },
+            rule("${WB_START}at\\?${WB_END}") { m -> preserveCase("até", m.value) },
+            rule("${WB_START}caf\\?(s?)${WB_END}") { m -> preserveCase("café${m.groupValues[1]}", m.value) },
+            rule("${WB_START}f\\?${WB_END}") { m -> preserveCase("fé", m.value) },
+            rule("${WB_START}s\\?${WB_END}") { m -> preserveCase("só", m.value) },
+            rule("${WB_START}n\\?(s?)${WB_END}") { m -> preserveCase("nó${m.groupValues[1]}", m.value) },
+            rule("${WB_START}p\\?(s?)${WB_END}") { m -> preserveCase("pé${m.groupValues[1]}", m.value) },
+            rule("${WB_START}av\\?(s?)${WB_END}") { m -> preserveCase("avó${m.groupValues[1]}", m.value) },
+            rule("${WB_START}rob\\?(s?)${WB_END}") { m -> preserveCase("robô${m.groupValues[1]}", m.value) },
+            rule("${WB_START}metr\\?(s?)${WB_END}") { m -> preserveCase("metrô${m.groupValues[1]}", m.value) },
+            rule("${WB_START}her\\?(i|is)${WB_END}") { m -> preserveCase("heró${m.groupValues[1]}", m.value) },
+            rule("${WB_START}c\\?u(s?)${WB_END}") { m -> preserveCase("céu${m.groupValues[1]}", m.value) },
+            rule("${WB_START}m\\?e(s?)${WB_END}") { m -> preserveCase("mãe${m.groupValues[1]}", m.value) },
+            rule("${WB_START}irm\\?(s?)${WB_END}") { m -> preserveCase("irmã${m.groupValues[1]}", m.value) },
+            rule("${WB_START}amanh\\?${WB_END}") { m -> preserveCase("amanhã", m.value) },
+            rule("${WB_START}maç\\?(s?)${WB_END}") { m -> preserveCase("maçã${m.groupValues[1]}", m.value) },
+            rule("${WB_START}n\\?o${WB_END}") { m -> preserveCase("não", m.value) },
+            rule("${WB_START}s\\?o${WB_END}") { m -> preserveCase("são", m.value) },
+            rule("${WB_START}t\\?o${WB_END}") { m -> preserveCase("tão", m.value) },
+            rule("${WB_START}qu\\?o${WB_END}") { m -> preserveCase("quão", m.value) },
+            rule("${WB_START}ent\\?o${WB_END}") { m -> preserveCase("então", m.value) },
+            rule("${WB_START}ch\\?o${WB_END}") { m -> preserveCase("chão", m.value) },
+            rule("${WB_START}m\\?o(s?)${WB_END}") { m -> preserveCase("mão${m.groupValues[1]}", m.value) },
+            rule("${WB_START}p\\?o${WB_END}") { m -> preserveCase("pão", m.value) },
+            rule("${WB_START}c\\?o${WB_END}") { m -> preserveCase("cão", m.value) },
+            rule("${WB_START}(m|p|c|alem|capit)\\?es${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ães", m.value)
+            },
+
+            // 3. Sufixos específicos -édio / -ódio / -údio antes do sufixo geral -ídio
+            rule("${WB_START}(com|trag|m|rem|pr|int|obs|t)\\?di([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}édi${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(epis|cust|)\\?di([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ódi${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(est|)\\?di([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}údi${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?([dt]i[oa]s?|ci[ao]s?|li[ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}í${m.groupValues[2]}", m.value)
+            },
+
+            // 4. Sufixos específicos -ério / -ório antes do sufixo geral -ário
+            rule("${WB_START}(mist|imp|crit|s|mat|mis|cem|minist|monast|adult|et|perif|art|bact|pr|dem|col|esp)\\?(ri[oa]s?|e|ia|ias)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}é${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(hist|mem|vit|gl|est|trajet|territ|escrit|laborat|dormit|relat|obrigat|satisfat|contradit|provis|ilus|not|audit|consult|cremat|diret|girat|interrogat|observat|preparat|purgat|repert|reservat|sanat|vibrat)\\?ri([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}óri${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?ri([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ári${m.groupValues[2]}", m.value)
+            },
+
+            // 5. Cedilha 'ç' antes de a, o, u
+            rule("${WB_START}(destro|abra|amea|ca|dan|disfar|embara|engra|esfor|fa|for|la|ma|mo|on|pa|peda|pe|po|pra|ra|ro|ta|tra|tro|avan|alcan|balan|bran|crian|doen|esperan|finan|fran|heran|lembran|licen|mudan|ordenan|poupan|seguran|semelhan|vingan|vizinhan|cabe|carca|fuma|gra|justi|pregui|senten|vidra)\\?([aouáóúãõ][a-zà-ÿ]*)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ç${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(come|conhe|esquec|esque|aconte|apare|desapare|mere|ofere|pare|permane|perten|reconhe|vence|ven|te|de|des|cres|nas|pas|progres|suces|exces|neces)\\?([ao])${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ç${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})n\\?([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}nç${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}a\\?([úu])car${WB_END}") { m -> preserveCase("açúcar", m.value) },
+
+            // 6. Terminações gerais -ão / -ões
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?o${WB_END}") { m -> preserveCase("${m.groupValues[1]}ão", m.value) },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?es${WB_END}") { m -> preserveCase("${m.groupValues[1]}ões", m.value) },
+
+            // 7. -ência / -ância
+            rule("${WB_START}(dist|inf|import|subst|circunst|ambul|arrog|eleg|ignor|toler|vigil|abund|const|experi|freq|sequ)\\?nci([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ânci${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?nci([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ênci${m.groupValues[2]}", m.value)
+            },
+
+            // 8. Demais sufixos proparoxítonos e paroxítonos acentuados
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?fic([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ífic${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?gen([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ígen${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(rom|gig|atl)\\?ntic([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ântic${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(fant|dr|cl|m|tr|pl|pr|autom|sistem|diplom|enig|fan|lun)\\?(stic[ao]s?|gic[ao]s?|ssic[ao]s?|tic[ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}á${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(pol|cr|art|m|anal|paral|psicol)\\?(tic[ao]s?|stic[ao]s?|gic[ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}í${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(t|m|gen|atl|magn|po|prof|sint|est|fren)\\?(cnic[ao]s?|dic[ao]s?|tic[ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}é${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}\\?pic([ao]s?)${WB_END}") { m -> preserveCase("épic${m.groupValues[1]}", m.value) },
+            rule("${WB_START}([a-zà-ÿ]{2,}l)\\?gic([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ógic${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(ex|ca|rob|neur|hipn|patri|idi|desp)\\?tic([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ótic${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(poss|imposs|terr|horr|incr|vis|invis|sens|flex|compat|dispon|indispon|aud|cred|leg|eleg|tang)\\?ve(l|is)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}íve${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(m|im|autom)\\?ve(l|is)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}óve${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?ve(l|is)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}áve${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}f\\?c(il|eis)${WB_END}") { m -> preserveCase("fác${m.groupValues[1]}", m.value) },
+            rule("${WB_START}dif\\?c(il|eis)${WB_END}") { m -> preserveCase("difíc${m.groupValues[1]}", m.value) },
+            rule("${WB_START}([a-zà-ÿ]{2,})\\?t(il|eis)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}út${m.groupValues[2]}", m.value)
+            },
+
+            // 9. Substantivos e adjetivos comuns com acento inicial ou medial
+            rule("${WB_START}\\?ltim([ao]s?)${WB_END}") { m -> preserveCase("últim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?nic([ao]s?)${WB_END}") { m -> preserveCase("únic${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?tim([ao]s?)${WB_END}") { m -> preserveCase("ótim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}p\\?ssim([ao]s?)${WB_END}") { m -> preserveCase("péssim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}pr\\?pri([ao]s?)${WB_END}") { m -> preserveCase("própri${m.groupValues[1]}", m.value) },
+            rule("${WB_START}pr\\?xim([ao]s?)${WB_END}") { m -> preserveCase("próxim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}p\\?blic([ao]s?)${WB_END}") { m -> preserveCase("públic${m.groupValues[1]}", m.value) },
+            rule("${WB_START}m\\?sic([ao]s?)${WB_END}") { m -> preserveCase("músic${m.groupValues[1]}", m.value) },
+            rule("${WB_START}g\\?ner(o|os)${WB_END}") { m -> preserveCase("gêner${m.groupValues[1]}", m.value) },
+            rule("${WB_START}pr\\?mi(o|os)${WB_END}") { m -> preserveCase("prêmi${m.groupValues[1]}", m.value) },
+            rule("${WB_START}(g|dem|matrim|patrim)\\?ni(o|os)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ôni${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}(cerim|col|ins|amaz)\\?ni(a|as)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}ôni${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}v\\?tim(a|as)${WB_END}") { m -> preserveCase("vítim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}l\\?grim(a|as)${WB_END}") { m -> preserveCase("lágrim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}m\\?quin(a|as)${WB_END}") { m -> preserveCase("máquin${m.groupValues[1]}", m.value) },
+            rule("${WB_START}p\\?gin(a|as)${WB_END}") { m -> preserveCase("págin${m.groupValues[1]}", m.value) },
+            rule("${WB_START}d\\?vid(a|as)${WB_END}") { m -> preserveCase("dúvid${m.groupValues[1]}", m.value) },
+            rule("${WB_START}f\\?ri(a|as)${WB_END}") { m -> preserveCase("fúri${m.groupValues[1]}", m.value) },
+            rule("${WB_START}c\\?pi(a|as)${WB_END}") { m -> preserveCase("cópi${m.groupValues[1]}", m.value) },
+            rule("${WB_START}r\\?pid([ao]s?)${WB_END}") { m -> preserveCase("rápid${m.groupValues[1]}", m.value) },
+            rule("${WB_START}t\\?mid([ao]s?)${WB_END}") { m -> preserveCase("tímid${m.groupValues[1]}", m.value) },
+            rule("${WB_START}(v|s|p|c)\\?lid([ao]s?)${WB_END}") { m ->
+                preserveCase("${m.groupValues[1]}álid${m.groupValues[2]}", m.value)
+            },
+            rule("${WB_START}est\\?pid([ao]s?)${WB_END}") { m -> preserveCase("estúpid${m.groupValues[1]}", m.value) },
+            rule("${WB_START}cr\\?dit(o|os)${WB_END}") { m -> preserveCase("crédit${m.groupValues[1]}", m.value) },
+            rule("${WB_START}h\\?bit(o|os)${WB_END}") { m -> preserveCase("hábit${m.groupValues[1]}", m.value) },
+            rule("${WB_START}s\\?bad(o|os)${WB_END}") { m -> preserveCase("sábad${m.groupValues[1]}", m.value) },
+            rule("${WB_START}pa\\?s(es)?${WB_END}") { m -> preserveCase("país${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ex\\?rcit(o|os)${WB_END}") { m -> preserveCase("exércit${m.groupValues[1]}", m.value) },
+            rule("${WB_START}esp\\?rit(o|os)${WB_END}") { m -> preserveCase("espírit${m.groupValues[1]}", m.value) },
+            rule("${WB_START}s\\?cul(o|os)${WB_END}") { m -> preserveCase("sécul${m.groupValues[1]}", m.value) },
+            rule("${WB_START}n\\?mer(o|os)${WB_END}") { m -> preserveCase("númer${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?ngul(o|os)${WB_END}") { m -> preserveCase("ângul${m.groupValues[1]}", m.value) },
+            rule("${WB_START}s\\?mbol(o|os)${WB_END}") { m -> preserveCase("símbol${m.groupValues[1]}", m.value) },
+            rule("${WB_START}t\\?tul(o|os)${WB_END}") { m -> preserveCase("títul${m.groupValues[1]}", m.value) },
+            rule("${WB_START}cap\\?tul(o|os)${WB_END}") { m -> preserveCase("capítul${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ve\\?cul(o|os)${WB_END}") { m -> preserveCase("veícul${m.groupValues[1]}", m.value) },
+            rule("${WB_START}per\\?od(o|os)${WB_END}") { m -> preserveCase("períod${m.groupValues[1]}", m.value) },
+            rule("${WB_START}m\\?tod(o|os)${WB_END}") { m -> preserveCase("métod${m.groupValues[1]}", m.value) },
+            rule("${WB_START}c\\?dig(o|os)${WB_END}") { m -> preserveCase("códig${m.groupValues[1]}", m.value) },
+            rule("${WB_START}pr\\?ncip(e|es)${WB_END}") { m -> preserveCase("príncip${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rbitro(s?)${WB_END}") { m -> preserveCase("árbitro${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rvore(s?)${WB_END}") { m -> preserveCase("árvore${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?gua(s?)${WB_END}") { m -> preserveCase("água${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rea(s?)${WB_END}") { m -> preserveCase("área${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?poca(s?)${WB_END}") { m -> preserveCase("época${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rf\\?o(s?)${WB_END}") { m -> preserveCase("órfão${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rf\\?(s?)${WB_END}") { m -> preserveCase("órfã${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?rg\\?o(s?)${WB_END}") { m -> preserveCase("órgão${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?nibus${WB_END}") { m -> preserveCase("ônibus", m.value) },
+            rule("${WB_START}\\?xito${WB_END}") { m -> preserveCase("êxito", m.value) },
+            rule("${WB_START}\\?nfase${WB_END}") { m -> preserveCase("ênfase", m.value) },
+            rule("${WB_START}\\?ndio(s?)${WB_END}") { m -> preserveCase("índio${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?ndice(s?)${WB_END}") { m -> preserveCase("índice${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?cone(s?)${WB_END}") { m -> preserveCase("ícone${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?dolo(s?)${WB_END}") { m -> preserveCase("ídolo${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?ntim([ao]s?)${WB_END}") { m -> preserveCase("íntim${m.groupValues[1]}", m.value) },
+            rule("${WB_START}\\?lcool${WB_END}") { m -> preserveCase("álcool", m.value) },
+            rule("${WB_START}\\?lbum${WB_END}") { m -> preserveCase("álbum", m.value) },
+            rule("${WB_START}sa\\?d(e|es)${WB_END}") { m -> preserveCase("saúd${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ra\\?z(es)?${WB_END}") { m -> preserveCase("raíz${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ju\\?z(es)?${WB_END}") { m -> preserveCase("juíz${m.groupValues[1]}", m.value) },
+            rule("${WB_START}para\\?so(s?)${WB_END}") { m -> preserveCase("paraíso${m.groupValues[1]}", m.value) },
+            rule("${WB_START}hero\\?n(a|as)${WB_END}") { m -> preserveCase("heroín${m.groupValues[1]}", m.value) },
+            rule("${WB_START}coca\\?na${WB_END}") { m -> preserveCase("cocaína", m.value) },
+            rule("${WB_START}ru\\?n(a|as)${WB_END}") { m -> preserveCase("ruín${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ci\\?me(s?)${WB_END}") { m -> preserveCase("ciúme${m.groupValues[1]}", m.value) },
+            rule("${WB_START}vi\\?v([ao]s?)${WB_END}") { m -> preserveCase("viúv${m.groupValues[1]}", m.value) },
+            rule("${WB_START}conte\\?do(s?)${WB_END}") { m -> preserveCase("conteúdo${m.groupValues[1]}", m.value) },
+            rule("${WB_START}ba\\?(s?)${WB_END}") { m -> preserveCase("baú${m.groupValues[1]}", m.value) },
+            rule("${WB_START}car\\?ter${WB_END}") { m -> preserveCase("caráter", m.value) },
+            rule("${WB_START}l\\?der(es)?${WB_END}") { m -> preserveCase("líder${m.groupValues[1]}", m.value) },
+            rule("${WB_START}rev\\?lver(es)?${WB_END}") { m -> preserveCase("revólver${m.groupValues[1]}", m.value) },
+            rule("${WB_START}cad\\?ver(es)?${WB_END}") { m -> preserveCase("cadáver${m.groupValues[1]}", m.value) }
+        )
+    }
+
+    private val standaloneRules: List<ReplacementRule> by lazy {
+        listOf(
+            rule("${WB_START}\\?quel(a|e|as|es)${WB_END}") { m ->
+                preserveCase("àquel${m.groupValues[1]}", m.value)
+            },
+            rule("${WB_START}\\?quilo${WB_END}") { m ->
+                preserveCase("àquilo", m.value)
+            },
+            rule("\\b(n[ãa]o|ele|ela|eles|elas|isso|isto|aquilo|tudo|nada|quem|que|qual|onde|j[áa]|ainda|tamb[ée]m|s[óo]|hoje|agora|sempre|nunca|voc[êe])\\s+\\?\\s+") { m ->
+                "${m.groupValues[1]} é "
+            },
+            ReplacementRule(Regex("(?<=[a-zà-ÿ0-9,;:])\\s+\\?\\s+(?=[a-zà-ÿ])")) { " à " },
+            ReplacementRule(Regex("^\\?\\s+(?=[a-zà-ÿ])")) { "À " }
+        )
+    }
+
+    fun sanitize(raw: String?): String {
+        if (raw.isNullOrBlank()) return raw.orEmpty()
+        var out = raw.replace("\uFEFF", "").replace("\uFFFD", "?")
+        for ((entity, replacement) in htmlEntities) {
+            if (out.contains(entity, ignoreCase = true)) {
+                out = out.replace(entity, replacement, ignoreCase = true)
+            }
+        }
+        for ((bad, good) in mojibakePairs) {
+            if (out.contains(bad)) {
+                out = out.replace(bad, good)
+            }
+        }
+        if ('?' in out) {
+            for (r in wordRules) {
+                if ('?' !in out) break
+                out = r.regex.replace(out, r.transform)
+            }
+            for (r in standaloneRules) {
+                if ('?' !in out) break
+                out = r.regex.replace(out, r.transform)
+            }
+        }
+        return out
+    }
+
+    fun sanitizeNullable(raw: String?): String? {
+        if (raw == null) return null
+        return sanitize(raw)
+    }
+}
+
 class IptvApiService {
 
     private fun resolveCleanHost(hostUrl: String): String {
@@ -308,11 +666,13 @@ class IptvApiService {
         val infoObj = root.optJSONObject("info")
         val movieData = root.optJSONObject("movie_data")
 
-        val title = infoObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
-            ?: movieData?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+        val title = (infoObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: movieData?.optString("name")?.takeIf { it.isNotBlank() && it != "null" })
+            ?.let { PortugueseTextSanitizer.sanitize(it) }
 
         val synopsis = (infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
             ?: infoObj?.optString("description")?.takeIf { it.isNotBlank() && it != "null" })
+            ?.let { PortugueseTextSanitizer.sanitize(it) }
 
         val poster = sanitizeImageUrl(
             infoObj?.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" }
@@ -334,6 +694,7 @@ class IptvApiService {
         val releaseYear = rawDate?.take(4)
 
         val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
+            ?.let { PortugueseTextSanitizer.sanitize(it) }
         val duration = infoObj?.optString("duration")?.takeIf { it.isNotBlank() && it != "null" && it != "00:00:00" }
         val normalizedRating = parseNormalizedRating(
             rawRating = infoObj?.optString("rating")
@@ -373,8 +734,10 @@ class IptvApiService {
 
         val infoObj = root.optJSONObject("info")
         val synopsis = infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+            ?.let { PortugueseTextSanitizer.sanitize(it) }
         val cover = sanitizeImageUrl(infoObj?.optString("cover")?.takeIf { it.isNotBlank() && it != "null" }, cleanHost)
         val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
+            ?.let { PortugueseTextSanitizer.sanitize(it) }
         val releaseDate = (infoObj?.optString("releaseDate")?.takeIf { it.isNotBlank() && it != "null" }
             ?: infoObj?.optString("release_date")?.takeIf { it.isNotBlank() && it != "null" })
         val normalizedRating = parseNormalizedRating(
@@ -393,7 +756,7 @@ class IptvApiService {
                 val sNum = sObj.optInt("season_number", -1)
                 val sName = sObj.optString("name", "").trim()
                 if (sNum >= 0 && sName.isNotBlank() && sName != "null") {
-                    seasonNamesMap[sNum] = sName
+                    seasonNamesMap[sNum] = PortugueseTextSanitizer.sanitize(sName)
                 }
             }
         }
@@ -411,13 +774,14 @@ class IptvApiService {
                 val epNum = epObj.optInt("episode_num", i + 1)
                 val rawTitle = epObj.optString("title", "").trim()
                 val title = if (rawTitle.isNotBlank() && rawTitle != "null") {
-                    rawTitle
+                    PortugueseTextSanitizer.sanitize(rawTitle)
                 } else {
                     "Episódio ${epNum.toString().padStart(2, '0')}"
                 }
                 val ext = epObj.optString("container_extension", "mp4").trim().ifBlank { "mp4" }
                 val epInfo = epObj.optJSONObject("info")
                 val epPlot = epInfo?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { PortugueseTextSanitizer.sanitize(it) }
                 val epDuration = epInfo?.optString("duration")?.takeIf { it.isNotBlank() && it != "null" && it != "00:00:00" }
                 val epThumb = sanitizeImageUrl(
                     epInfo?.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" }
@@ -633,11 +997,13 @@ class IptvApiService {
                     val finalId = if (type == MediaType.SERIES) seriesId.ifBlank { streamId } else streamId
                     if (finalId.isBlank()) continue
 
-                    val resolvedCategory = categoryName.ifBlank {
-                        categoryMap[categoryId] ?: defaultCat
-                    }
+                    val resolvedCategory = PortugueseTextSanitizer.sanitize(
+                        categoryName.ifBlank { categoryMap[categoryId] ?: defaultCat }
+                    )
 
-                    val finalName = name.ifBlank { "${type.label} $finalId" }
+                    val finalName = PortugueseTextSanitizer.sanitize(
+                        name.ifBlank { "${type.label} $finalId" }
+                    )
                     val streamUrl = when (type) {
                         MediaType.LIVE_CHANNEL -> "$cleanHost/live/$encUser/$encPass/$finalId.m3u8"
                         MediaType.MOVIE -> "$cleanHost/movie/$encUser/$encPass/$finalId.$ext"
@@ -764,7 +1130,7 @@ class IptvApiService {
                     }
                     reader.endObject()
                     if (id.isNotBlank() && name.isNotBlank()) {
-                        map[id] = name.trim()
+                        map[id] = PortugueseTextSanitizer.sanitize(name.trim())
                     }
                 }
             }
