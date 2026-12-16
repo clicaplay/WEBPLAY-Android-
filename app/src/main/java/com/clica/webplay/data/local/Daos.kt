@@ -123,16 +123,21 @@ interface MediaDao {
 
     @Query("""
         SELECT m.* FROM media_items m
-        INNER JOIN servers s ON m.serverId = s.id
-        WHERE s.isActive = 1
-          AND (:hideAdult = 0 OR m.isAdult = 0)
-          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
-          AND m.type = :type
-        GROUP BY CASE
-            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
-            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-        END
-        HAVING m.rating = MAX(m.rating)
+        INNER JOIN (
+            SELECT m2.compositeId AS bestId,
+                   MAX((CASE WHEN m2.posterUrl IS NOT NULL AND m2.posterUrl != '' THEN 1000.0 ELSE 0.0 END)
+                       + m2.rating) AS bestScore
+            FROM media_items m2
+            INNER JOIN servers s2 ON m2.serverId = s2.id
+            WHERE s2.isActive = 1
+              AND (:hideAdult = 0 OR m2.isAdult = 0)
+              AND (:selectedServerId IS NULL OR m2.serverId = :selectedServerId)
+              AND m2.type = :type
+            GROUP BY CASE
+                WHEN m2.type = 'LIVE_CHANNEL' AND m2.logicalChannelKey != '' THEN 'live_' || m2.logicalChannelKey
+                ELSE COALESCE(m2.tmdbId, m2.normalizedTitle || '_' || m2.type)
+            END
+        ) best ON m.compositeId = best.bestId
         ORDER BY
             CASE WHEN m.posterUrl IS NOT NULL AND m.posterUrl != '' THEN 0 ELSE 1 END,
             CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
@@ -246,18 +251,22 @@ interface MediaDao {
 
     @Query("""
         SELECT m.* FROM media_items m
-        INNER JOIN servers s ON m.serverId = s.id
-        WHERE s.isActive = 1
-          AND (:hideAdult = 0 OR m.isAdult = 0)
-          AND m.category = :category
-          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
-          AND (:type IS NULL OR m.type = :type)
-          AND (:searchPattern = '' OR m.normalizedTitle LIKE :searchPattern)
-        GROUP BY CASE
-            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
-            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-        END
-        HAVING m.rating = MAX(m.rating)
+        INNER JOIN (
+            SELECT m2.compositeId AS bestId,
+                   MAX(m2.rating) AS bestRating
+            FROM media_items m2
+            INNER JOIN servers s2 ON m2.serverId = s2.id
+            WHERE s2.isActive = 1
+              AND (:hideAdult = 0 OR m2.isAdult = 0)
+              AND m2.category = :category
+              AND (:selectedServerId IS NULL OR m2.serverId = :selectedServerId)
+              AND (:type IS NULL OR m2.type = :type)
+              AND (:searchPattern = '' OR m2.normalizedTitle LIKE :searchPattern)
+            GROUP BY CASE
+                WHEN m2.type = 'LIVE_CHANNEL' AND m2.logicalChannelKey != '' THEN 'live_' || m2.logicalChannelKey
+                ELSE COALESCE(m2.tmdbId, m2.normalizedTitle || '_' || m2.type)
+            END
+        ) best ON m.compositeId = best.bestId
         ORDER BY
             CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
             m.rating DESC,
@@ -317,14 +326,20 @@ interface MediaDao {
 
     @Query("""
         SELECT m.* FROM media_items m
-        INNER JOIN servers s ON m.serverId = s.id
-        WHERE s.isActive = 1
-          AND m.type = 'LIVE_CHANNEL'
-          AND (:hideAdult = 0 OR m.isAdult = 0)
-          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
-          AND (:category IS NULL OR m.category = :category)
-        GROUP BY CASE WHEN m.logicalChannelKey != '' THEN m.logicalChannelKey ELSE m.normalizedTitle END
-        HAVING m.qualityRank = MAX(m.qualityRank)
+        INNER JOIN (
+            SELECT m2.compositeId AS bestId,
+                   MAX((CASE WHEN m2.isAvailable = 1 THEN 1000 ELSE 0 END)
+                       + (CASE WHEN s2.connectionStatus = 'ONLINE' THEN 100 ELSE 0 END)
+                       + m2.qualityRank) AS bestScore
+            FROM media_items m2
+            INNER JOIN servers s2 ON m2.serverId = s2.id
+            WHERE s2.isActive = 1
+              AND m2.type = 'LIVE_CHANNEL'
+              AND (:hideAdult = 0 OR m2.isAdult = 0)
+              AND (:selectedServerId IS NULL OR m2.serverId = :selectedServerId)
+              AND (:category IS NULL OR m2.category = :category)
+            GROUP BY CASE WHEN m2.logicalChannelKey != '' THEN m2.logicalChannelKey ELSE m2.normalizedTitle END
+        ) best ON m.compositeId = best.bestId
         ORDER BY CASE WHEN m.logicalChannelName != '' THEN m.logicalChannelName ELSE m.title END ASC
         LIMIT :limit OFFSET :offset
     """)
