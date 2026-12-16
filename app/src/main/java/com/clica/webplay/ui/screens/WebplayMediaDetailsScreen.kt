@@ -93,6 +93,7 @@ import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.PortugueseTextSanitizer
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SyncMediaPhase
 import com.clica.webplay.data.repository.ChannelEpgNowNext
@@ -152,12 +153,19 @@ internal fun MediaDetailsScreen(
         }
     }
 
+    val cleanMediaTitle = remember(mediaItem.title) {
+        PortugueseTextSanitizer.sanitize(mediaItem.title)
+    }
+    val cleanMediaCategory = remember(mediaItem.category) {
+        PortugueseTextSanitizer.sanitize(mediaItem.category)
+    }
+
     val synopsis = remember(mediaItem, seriesState, vodState) {
         when (mediaItem.type) {
             MediaType.SERIES -> seriesState?.data?.synopsis
             MediaType.MOVIE -> vodState?.data?.synopsis
             else -> null
-        }?.takeIf { it.isNotBlank() }
+        }?.takeIf { it.isNotBlank() }?.let { PortugueseTextSanitizer.sanitize(it) }
     }
 
     val bannerUrl = remember(mediaItem, seriesState, vodState) {
@@ -177,10 +185,10 @@ internal fun MediaDetailsScreen(
         remoteRating ?: if (mediaItem.type != MediaType.LIVE_CHANNEL) formatImdbRating(mediaItem.rating) else null
     }
 
-    val metadataChips = remember(mediaItem, seriesState, vodState) {
+    val metadataChips = remember(mediaItem, cleanMediaCategory, seriesState, vodState) {
         buildList {
             add(mediaItem.type.label)
-            if (mediaItem.category.isNotBlank()) add(mediaItem.category)
+            if (cleanMediaCategory.isNotBlank()) add(cleanMediaCategory)
             if (mediaItem.type == MediaType.MOVIE) {
                 vodState?.data?.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
                 vodState?.data?.duration?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -255,7 +263,7 @@ internal fun MediaDetailsScreen(
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Text(
-                    text = mediaItem.title,
+                    text = cleanMediaTitle,
                     color = Color.White,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Black
@@ -770,8 +778,10 @@ private fun EpisodeRowCard(
         }
 
         Column(modifier = Modifier.weight(1f)) {
+            val cleanEpTitle = remember(episode.title) { PortugueseTextSanitizer.sanitize(episode.title) }
+            val cleanEpPlot = remember(episode.plot) { episode.plot?.let { PortugueseTextSanitizer.sanitize(it) } }
             Text(
-                text = "E${episode.episodeNumber.toString().padStart(2, '0')} • ${episode.title}",
+                text = "E${episode.episodeNumber.toString().padStart(2, '0')} • $cleanEpTitle",
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
@@ -785,10 +795,10 @@ private fun EpisodeRowCard(
                     fontSize = 11.sp
                 )
             }
-            if (!episode.plot.isNullOrBlank()) {
+            if (!cleanEpPlot.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = episode.plot,
+                    text = cleanEpPlot,
                     color = TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 2,

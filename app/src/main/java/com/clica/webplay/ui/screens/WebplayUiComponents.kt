@@ -93,6 +93,7 @@ import com.clica.webplay.data.util.WebplayPerfMonitor
 import coil.request.ImageRequest
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.remote.PortugueseTextSanitizer
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SyncMediaPhase
 import com.clica.webplay.data.repository.ChannelEpgNowNext
@@ -317,8 +318,9 @@ internal fun PosterMediaCard(
             }
         }
         Spacer(Modifier.height(6.dp))
+        val cleanTitle = remember(item.title) { PortugueseTextSanitizer.sanitize(item.title) }
         Text(
-            text = item.title,
+            text = cleanTitle,
             color = if (isFocused) Color.White else TextSecondary,
             fontSize = 12.sp,
             fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.Medium,
