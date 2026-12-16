@@ -105,6 +105,9 @@ import com.clica.webplay.data.repository.ChannelEpgNowNext
 import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
+import androidx.compose.ui.ExperimentalComposeUiApi
+import com.clica.webplay.ui.components.WebplayDestination
+import com.clica.webplay.ui.components.WebplayNavigationRail
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
@@ -112,6 +115,7 @@ import kotlinx.coroutines.launch
 
 
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     val context = LocalContext.current
@@ -515,6 +519,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     )
                                 } else {
                                     val continueWatchingItems by viewModel.continueWatchingItems.collectAsState()
+                                    val continueWatchingCards by viewModel.continueWatchingCards.collectAsState()
+                                    val heroClearLogos by viewModel.heroClearLogos.collectAsState()
                                     val previews by viewModel.categoryPreviews.collectAsState()
                                     val favoriteKeys by viewModel.favoriteKeys.collectAsState()
                                     val hasFixedSidebar = isTvOrLargeScreen &&
@@ -556,7 +562,19 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                         onOpenCategoriesDrawer = if (currentSection != NavSection.HOME && !isTvOrLargeScreen && state.categories.isNotEmpty()) {
                                             { showMobileCategoriesDrawer = true }
                                         } else null,
-                                        onQuickPlay = { item -> handleItemClick(item) }
+                                        onQuickPlay = { item -> handleItemClick(item) },
+                                        continueWatchingCards = continueWatchingCards,
+                                        heroClearLogos = heroClearLogos,
+                                        onResolveHeroClearLogo = { item -> viewModel.resolveHeroClearLogo(item) },
+                                        onContinueWatchingCardClick = { card ->
+                                            viewModel.findContinueWatchingModelForCard(card)?.let { model ->
+                                                handleItemClick(model.mediaItem)
+                                            }
+                                        },
+                                        onRemoveContinueWatchingCard = { card ->
+                                            viewModel.removeContinueWatchingCard(card)
+                                        },
+                                        showEmbeddedNavigationRail = false
                                     )
                                 }
                             }
@@ -587,6 +605,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val sectionCategories = if (isSectionDataSynced) state.categories else emptyList()
             val showFixedCategorySidebar = isTvOrLargeScreen && isCatalogSection && !showSearchOverlay
             val sidebarDestaquesFocusRequester = remember { FocusRequester() }
+            val railContentFocusRequester = remember { FocusRequester() }
+            var lastHandledTvHomeFocusNonce by remember { mutableStateOf(0) }
 
             val categorySidebarTitle = when (currentSection) {
                 NavSection.MOVIES -> "CATEGORIAS • FILMES"
@@ -611,72 +631,130 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 }
             }
 
-            Scaffold(
-                containerColor = BgDeepBlack,
-                bottomBar = {
-                    if (!showSearchOverlay) {
-                        WebplayBottomBar(
-                            currentSection = currentSection,
-                            isLargeScreen = isTvOrLargeScreen,
-                            homeNavFocusRequester = homeNavFocusRequester,
-                            homeTabFocusNonce = homeTabFocusNonce,
-                            onSelectSection = { navigateToSection(it) },
-                            onOpenSearch = { showSearchOverlay = true }
-                        )
+            LaunchedEffect(homeTabFocusNonce, currentSection, isTvOrLargeScreen) {
+                if (isTvOrLargeScreen &&
+                    homeTabFocusNonce > 0 &&
+                    homeTabFocusNonce != lastHandledTvHomeFocusNonce &&
+                    currentSection == NavSection.HOME
+                ) {
+                    delay(100L)
+                    runCatching { homeNavFocusRequester.requestFocus() }
+                    lastHandledTvHomeFocusNonce = homeTabFocusNonce
+                }
+            }
+
+            if (isTvOrLargeScreen) {
+                val railDestination = remember(currentSection) {
+                    when (currentSection) {
+                        NavSection.HOME -> WebplayDestination.HOME
+                        NavSection.MOVIES -> WebplayDestination.MOVIES
+                        NavSection.SERIES -> WebplayDestination.SERIES
+                        NavSection.CHANNELS, NavSection.GUIDE -> WebplayDestination.LIVE_TV
+                        NavSection.MY_LIST -> WebplayDestination.FAVORITES
+                        NavSection.SERVERS -> WebplayDestination.SETTINGS
                     }
                 }
-            ) { innerPadding ->
-                Box(
+
+                Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
                         .background(BgDeepBlack)
                 ) {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        if (showFixedCategorySidebar) {
-                            LeftCategorySidebar(
-                                sectionTitle = categorySidebarTitle,
-                                categories = sectionCategories,
-                                activeCategoryName = activeCategoryName,
-                                onSelectAll = { activeCategoryName = null },
-                                onSelectCategory = { catName ->
-                                    activeCategoryName = catName
-                                    viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
-                                },
-                                destaquesFocusRequester = sidebarDestaquesFocusRequester,
-                                focusRequestNonce = sectionFocusNonce,
-                                modifier = Modifier.width(214.dp)
+                    if (!showSearchOverlay) {
+                        WebplayNavigationRail(
+                            currentDestination = railDestination,
+                            onSelectDestination = { dest ->
+                                when (dest) {
+                                    WebplayDestination.SEARCH -> showSearchOverlay = true
+                                    WebplayDestination.HOME -> navigateToSection(NavSection.HOME)
+                                    WebplayDestination.LIVE_TV -> navigateToSection(NavSection.CHANNELS)
+                                    WebplayDestination.MOVIES -> navigateToSection(NavSection.MOVIES)
+                                    WebplayDestination.SERIES -> navigateToSection(NavSection.SERIES)
+                                    WebplayDestination.FAVORITES -> navigateToSection(NavSection.MY_LIST)
+                                    WebplayDestination.SETTINGS -> navigateToSection(NavSection.SERVERS)
+                                }
+                            },
+                            contentFocusRequester = if (showFixedCategorySidebar) {
+                                sidebarDestaquesFocusRequester
+                            } else {
+                                railContentFocusRequester
+                            },
+                            railFocusRequester = homeNavFocusRequester
+                        )
+                    }
+                    if (showFixedCategorySidebar) {
+                        LeftCategorySidebar(
+                            sectionTitle = categorySidebarTitle,
+                            categories = sectionCategories,
+                            activeCategoryName = activeCategoryName,
+                            onSelectAll = { activeCategoryName = null },
+                            onSelectCategory = { catName ->
+                                activeCategoryName = catName
+                                viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                            },
+                            destaquesFocusRequester = sidebarDestaquesFocusRequester,
+                            focusRequestNonce = sectionFocusNonce,
+                            modifier = Modifier.width(214.dp)
+                        )
+                    }
+                    mainContent(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .focusRequester(railContentFocusRequester)
+                    )
+                }
+            } else {
+                Scaffold(
+                    containerColor = BgDeepBlack,
+                    bottomBar = {
+                        if (!showSearchOverlay) {
+                            WebplayBottomBar(
+                                currentSection = currentSection,
+                                isLargeScreen = false,
+                                homeNavFocusRequester = homeNavFocusRequester,
+                                homeTabFocusNonce = homeTabFocusNonce,
+                                onSelectSection = { navigateToSection(it) },
+                                onOpenSearch = { showSearchOverlay = true }
                             )
                         }
-                        mainContent(Modifier.weight(1f).fillMaxHeight())
                     }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .background(BgDeepBlack)
+                    ) {
+                        mainContent(Modifier.fillMaxSize())
 
-                    // Gaveta lateral esquerda recolhível para Categorias em celulares (modo retrato)
-                    if (!isTvOrLargeScreen && showMobileCategoriesDrawer && isCatalogSection && sectionCategories.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .clickable { showMobileCategoriesDrawer = false }
-                        ) {
-                            LeftCategorySidebar(
-                                sectionTitle = categorySidebarTitle,
-                                categories = sectionCategories,
-                                activeCategoryName = activeCategoryName,
-                                onSelectAll = {
-                                    activeCategoryName = null
-                                    showMobileCategoriesDrawer = false
-                                },
-                                onSelectCategory = { catName ->
-                                    activeCategoryName = catName
-                                    showMobileCategoriesDrawer = false
-                                    viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
-                                },
+                        // Gaveta lateral esquerda recolhível para Categorias em celulares (modo retrato)
+                        if (showMobileCategoriesDrawer && isCatalogSection && sectionCategories.isNotEmpty()) {
+                            Box(
                                 modifier = Modifier
-                                    .width(250.dp)
-                                    .align(Alignment.CenterStart)
-                                    .clickable(enabled = false) {}
-                            )
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .clickable { showMobileCategoriesDrawer = false }
+                            ) {
+                                LeftCategorySidebar(
+                                    sectionTitle = categorySidebarTitle,
+                                    categories = sectionCategories,
+                                    activeCategoryName = activeCategoryName,
+                                    onSelectAll = {
+                                        activeCategoryName = null
+                                        showMobileCategoriesDrawer = false
+                                    },
+                                    onSelectCategory = { catName ->
+                                        activeCategoryName = catName
+                                        showMobileCategoriesDrawer = false
+                                        viewModel.openCategoryFullScreen(catName, state.selectedServerId, state.selectedMediaType)
+                                    },
+                                    modifier = Modifier
+                                        .width(250.dp)
+                                        .align(Alignment.CenterStart)
+                                        .clickable(enabled = false) {}
+                                )
+                            }
                         }
                     }
                 }

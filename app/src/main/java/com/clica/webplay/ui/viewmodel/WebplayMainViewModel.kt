@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.clica.webplay.data.local.*
+import com.clica.webplay.data.network.WebplayResilientDns
+import com.clica.webplay.data.remote.CentralApiException
+import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
+import com.clica.webplay.data.remote.TmdbLogoResolver
 import com.clica.webplay.data.remote.VodInfoResult
-import com.clica.webplay.data.remote.CentralApiException
-import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.WebplayCentralApiService
 import com.clica.webplay.data.repository.ChannelEpgNowNext
 import com.clica.webplay.data.repository.EpgRepository
@@ -20,12 +22,18 @@ import com.clica.webplay.data.repository.SourceRepository
 import com.clica.webplay.data.repository.WebplaySyncBus
 import com.clica.webplay.data.util.ContentClassifier
 import com.clica.webplay.data.util.DevicePerformanceProfile
+import com.clica.webplay.domain.usecase.ContinueWatchingCardModel
+import com.clica.webplay.domain.usecase.ContinueWatchingGrouper
+import com.clica.webplay.domain.usecase.WatchProgressRecord
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 enum class CategorySortOrder(val label: String) {
     ALPHA_ASC("A–Z"),
@@ -77,7 +85,6 @@ data class SeriesInfoUiState(
     val errorMessage: String? = null
 )
 
-
 data class AuthUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null
@@ -112,11 +119,88 @@ class WebplayMainViewModel(
     private val maxDetailsCacheSize get() = deviceProfile?.maxDetailsCacheEntries ?: 24
     private val maxEpgCacheSize get() = deviceProfile?.maxEpgMemoryEntries ?: 260
 
+    // Cofre criptografado hardware-backed (AndroidKeyStore AES-256-GCM)
+    private val secureCredentialsStore: SecureCredentialsStore? =
+        appContext?.applicationContext?.let { SecureCredentialsStore(it) }
+
+    // Cliente OkHttp com fallback automático DNS-over-HTTPS (Cloudflare 1.1.1.1 + Google 8.8.8.8)
+    private val resilientOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(WebplayResilientDns())
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // Resolvedor dinâmico de ClearLogo PNG via TMDB (pt-BR -> en -> neutro)
+    @Volatile
+    private var tmdbLogoResolver: TmdbLogoResolver = TmdbLogoResolver(
+        okHttpClient = resilientOkHttpClient,
+        tmdbApiKey = resolveInitialTmdbApiKey(appContext, secureCredentialsStore)
+    )
+
+    private val _heroClearLogos = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val heroClearLogos: StateFlow<Map<String, String?>> = _heroClearLogos.asStateFlow()
+    private val inFlightLogoKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private val continueWatchingGrouper = ContinueWatchingGrouper()
+    private val continueWatchingCardLookup = ConcurrentHashMap<String, ContinueWatchingUiModel>()
+
     @Volatile
     private var isPlaybackActive: Boolean = false
 
     fun setPlaybackActive(active: Boolean) {
         isPlaybackActive = active
+    }
+
+    fun setTmdbApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        secureCredentialsStore?.putSecret(KEY_TMDB_API_KEY, cleaned)
+        tmdbLogoResolver = TmdbLogoResolver(
+            okHttpClient = resilientOkHttpClient,
+            tmdbApiKey = cleaned
+        )
+        _heroClearLogos.value = emptyMap()
+    }
+
+    fun saveSecureSecret(key: String, value: String?) {
+        secureCredentialsStore?.putSecret(key, value)
+    }
+
+    fun getSecureSecret(key: String): String? {
+        return secureCredentialsStore?.getSecret(key)
+    }
+
+    /**
+     * Busca e armazena em cache a URL do ClearLogo transparente (TMDB) para o Hero Banner.
+     */
+    fun resolveHeroClearLogo(item: MediaItemEntity) {
+        if (item.type == MediaType.LIVE_CHANNEL) return
+        val tmdbInt = item.tmdbId?.trim()?.toIntOrNull() ?: return
+        if (tmdbInt <= 0) return
+
+        val compositeKey = item.compositeId
+        if (_heroClearLogos.value.containsKey(compositeKey)) return
+        if (!inFlightLogoKeys.add(compositeKey)) return
+
+        val resolverMediaType = when (item.type) {
+            MediaType.SERIES -> TmdbLogoResolver.MediaType.TV
+            else -> TmdbLogoResolver.MediaType.MOVIE
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val logoUrl = tmdbLogoResolver.getClearLogoUrl(
+                    tmdbId = tmdbInt,
+                    mediaType = resolverMediaType
+                )
+                _heroClearLogos.update { current ->
+                    current + (compositeKey to logoUrl)
+                }
+            } finally {
+                inFlightLogoKeys.remove(compositeKey)
+            }
+        }
     }
 
     /**
@@ -129,12 +213,16 @@ class WebplayMainViewModel(
         if (aggressive) {
             _seriesInfoCache.value = emptyMap()
             _vodInfoCache.value = emptyMap()
+            _heroClearLogos.value = emptyMap()
         } else {
             if (_seriesInfoCache.value.size > 6) {
                 _seriesInfoCache.value = _seriesInfoCache.value.entries.toList().takeLast(6).associate { it.key to it.value }
             }
             if (_vodInfoCache.value.size > 6) {
                 _vodInfoCache.value = _vodInfoCache.value.entries.toList().takeLast(6).associate { it.key to it.value }
+            }
+            if (_heroClearLogos.value.size > 20) {
+                _heroClearLogos.value = _heroClearLogos.value.entries.toList().takeLast(20).associate { it.key to it.value }
             }
         }
     }
@@ -194,6 +282,15 @@ class WebplayMainViewModel(
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            // Migração automática de credenciais legadas em texto puro para AndroidKeyStore AES-256-GCM
+            appContext?.applicationContext?.let { ctx ->
+                secureCredentialsStore?.let { vault ->
+                    val legacyPrefs = ctx.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
+                    vault.migrateFromLegacyPlaintextPrefs(legacyPrefs)
+                    syncPrimaryServerSecretsToVault(vault)
+                }
+            }
+
             syncManager.ensureScheduledIfNeeded()
             // Adia tarefas secundárias para não competir com a abertura imediata do menu principal
             delay(1200L)
@@ -211,6 +308,18 @@ class WebplayMainViewModel(
         }
     }
 
+    private suspend fun syncPrimaryServerSecretsToVault(vault: SecureCredentialsStore) {
+        runCatching {
+            val servers = repository.serverDao.getActiveServersSync()
+            val primary = servers.firstOrNull()
+            if (primary != null) {
+                vault.putSecret(SecureCredentialsStore.KEY_SERVER_URL, primary.hostUrl)
+                vault.putSecret(SecureCredentialsStore.KEY_USERNAME, primary.username)
+                vault.putSecret(SecureCredentialsStore.KEY_PASSWORD, primary.password)
+            }
+        }
+    }
+
     private data class SectionSnapshot(
         val totalCount: Int,
         val categories: List<CategoryCountItem>,
@@ -223,7 +332,7 @@ class WebplayMainViewModel(
     @Volatile private var cachedHomeRecent: List<MediaItemEntity> = emptyList()
     @Volatile private var cachedHomeMovies: List<MediaItemEntity> = emptyList()
     @Volatile private var cachedHomeSeries: List<MediaItemEntity> = emptyList()
-    private val sectionSnapshotCache = java.util.concurrent.ConcurrentHashMap<String, SectionSnapshot>()
+    private val sectionSnapshotCache = ConcurrentHashMap<String, SectionSnapshot>()
 
     val uiState: StateFlow<WebplayUiState> = combine(
         repository.serverDao.observeAllServers(),
@@ -245,7 +354,6 @@ class WebplayMainViewModel(
                 repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult),
                 repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 20, effectiveHideAdult)
             ) { recentMovies, recentSeries ->
-                // Na aba Início, intercala Filmes e Séries recém-adicionados
                 val mixed = mutableListOf<MediaItemEntity>()
                 val seenKeys = HashSet<String>()
                 val maxLen = maxOf(recentMovies.size, recentSeries.size)
@@ -349,47 +457,128 @@ class WebplayMainViewModel(
         repository.watchHistoryDao.observeContinueWatching(profileId = "default", limit = 25),
         repository.serverDao.observeAllServers(),
         parentalState
-    ) { entries, allServers, pState ->
+    ) { entries, allServers, _ ->
         val activeServerIds = allServers.filter { it.isActive }.map { it.id }.toSet()
         entries.mapNotNull { hist ->
             if (hist.isCompleted || hist.positionMs <= 0L) return@mapNotNull null
             if (hist.lastPlayedServerId !in activeServerIds) return@mapNotNull null
-
-            val normalizedHistTitle = IptvApiService.normalize(hist.title)
-            val parsedTmdbId = if (hist.contentGroupKey.startsWith("tmdb_")) {
-                hist.contentGroupKey.substringAfterLast("_").takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
-            val matchedCompositeId = repository.mediaDao.getItemByCompositeId(hist.contentGroupKey)?.compositeId
-                ?: repository.mediaDao.getCompatibleSources(
-                    tmdbId = parsedTmdbId,
-                    normalizedTitle = normalizedHistTitle,
-                    type = hist.mediaType,
-                    preferredServerId = hist.lastPlayedServerId
-                ).firstOrNull()?.firstOrNull()?.compositeId
-
-            val resolvedMedia = (matchedCompositeId?.let { repository.mediaDao.getItemByCompositeId(it) })
-                ?: MediaItemEntity(
-                    compositeId = hist.contentGroupKey,
-                    serverId = hist.lastPlayedServerId,
-                    remoteStreamId = hist.episodeId ?: hist.contentGroupKey.substringAfterLast("_"),
-                    title = hist.title.ifBlank { "Conteúdo" },
-                    normalizedTitle = normalizedHistTitle,
-                    tmdbId = parsedTmdbId,
-                    type = hist.mediaType,
-                    category = "",
-                    posterUrl = hist.posterUrl,
-                    streamUrl = hist.nextEpisodeStreamUrl ?: "",
-                    isAvailable = true,
-                    isAdult = ContentClassifier.isAdultContent(hist.title, "")
-                )
-
-            val isAdultEntry = resolvedMedia.isAdult || ContentClassifier.isAdultContent(resolvedMedia.title, resolvedMedia.category)
-            if (isAdultEntry) return@mapNotNull null
-            ContinueWatchingUiModel(history = hist, mediaItem = resolvedMedia)
+            resolveContinueWatchingModel(hist)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * Cards 16:9 agrupados por série com promoção automática para o próximo episódio
+     * quando o episódio atual atinge >= 92% de conclusão.
+     */
+    val continueWatchingCards: StateFlow<List<ContinueWatchingCardModel>> = combine(
+        repository.watchHistoryDao.observeAllHistory(profileId = "default", limit = 60),
+        repository.serverDao.observeAllServers(),
+        parentalState
+    ) { entries, allServers, _ ->
+        val activeServerIds = allServers.filter { it.isActive }.map { it.id }.toSet()
+        val resolvedModels = entries.mapNotNull { hist ->
+            if (hist.lastPlayedServerId !in activeServerIds) return@mapNotNull null
+            resolveContinueWatchingModel(hist)
+        }
+
+        val records = resolvedModels.map { model ->
+            val hist = model.history
+            val media = model.mediaItem
+            val isSeries = hist.mediaType == MediaType.SERIES ||
+                (hist.seasonNumber != null && hist.episodeNumber != null)
+            val thumb = media.posterUrl ?: hist.posterUrl
+
+            WatchProgressRecord(
+                streamId = hist.episodeId?.takeIf { it.isNotBlank() } ?: hist.contentGroupKey,
+                title = media.title.ifBlank { hist.title.ifBlank { "Conteúdo" } },
+                seriesId = if (isSeries) hist.contentGroupKey else null,
+                seriesTitle = if (isSeries) (media.title.ifBlank { hist.title }) else null,
+                seasonNumber = hist.seasonNumber,
+                episodeNumber = hist.episodeNumber,
+                episodeTitle = hist.episodeTitle,
+                backdropUrl = thumb,
+                posterUrl = thumb,
+                positionMs = hist.positionMs,
+                durationMs = hist.durationMs,
+                updatedAtEpochMs = hist.updatedAt,
+                nextEpisodeStreamId = hist.nextEpisodeId?.takeIf { it.isNotBlank() }
+                    ?: hist.nextEpisodeStreamUrl?.takeIf { it.isNotBlank() },
+                nextEpisodeSeason = hist.nextSeasonNumber,
+                nextEpisodeNumber = hist.nextEpisodeNumber,
+                nextEpisodeTitle = hist.nextEpisodeTitle,
+                nextEpisodeBackdropUrl = thumb
+            )
+        }
+
+        val cards = continueWatchingGrouper.buildCards(records, maxItems = 15)
+
+        continueWatchingCardLookup.clear()
+        resolvedModels.forEach { model ->
+            val hist = model.history
+            val isSeries = hist.mediaType == MediaType.SERIES ||
+                (hist.seasonNumber != null && hist.episodeNumber != null)
+            if (isSeries) {
+                continueWatchingCardLookup["series_${hist.contentGroupKey.trim()}"] = model
+            }
+            val streamKey = hist.episodeId?.takeIf { it.isNotBlank() } ?: hist.contentGroupKey
+            continueWatchingCardLookup["movie_$streamKey"] = model
+        }
+
+        cards
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun findContinueWatchingModelForCard(card: ContinueWatchingCardModel): ContinueWatchingUiModel? {
+        return continueWatchingCardLookup[card.groupKey]
+            ?: continueWatchingItems.value.firstOrNull {
+                card.groupKey == "series_${it.history.contentGroupKey}" ||
+                    card.groupKey == "movie_${it.history.contentGroupKey}" ||
+                    card.targetStreamId == it.history.episodeId ||
+                    card.targetStreamId == it.history.nextEpisodeId
+            }
+    }
+
+    fun removeContinueWatchingCard(card: ContinueWatchingCardModel) {
+        val matched = findContinueWatchingModelForCard(card)
+        val keyToDelete = matched?.history?.contentGroupKey
+            ?: card.groupKey.removePrefix("series_").removePrefix("movie_")
+        removeFromContinueWatching(keyToDelete)
+    }
+
+    private suspend fun resolveContinueWatchingModel(hist: WatchHistoryEntity): ContinueWatchingUiModel? {
+        val normalizedHistTitle = IptvApiService.normalize(hist.title)
+        val parsedTmdbId = if (hist.contentGroupKey.startsWith("tmdb_")) {
+            hist.contentGroupKey.substringAfterLast("_").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val matchedCompositeId = repository.mediaDao.getItemByCompositeId(hist.contentGroupKey)?.compositeId
+            ?: repository.mediaDao.getCompatibleSources(
+                tmdbId = parsedTmdbId,
+                normalizedTitle = normalizedHistTitle,
+                type = hist.mediaType,
+                preferredServerId = hist.lastPlayedServerId
+            ).firstOrNull()?.firstOrNull()?.compositeId
+
+        val resolvedMedia = (matchedCompositeId?.let { repository.mediaDao.getItemByCompositeId(it) })
+            ?: MediaItemEntity(
+                compositeId = hist.contentGroupKey,
+                serverId = hist.lastPlayedServerId,
+                remoteStreamId = hist.episodeId ?: hist.contentGroupKey.substringAfterLast("_"),
+                title = hist.title.ifBlank { "Conteúdo" },
+                normalizedTitle = normalizedHistTitle,
+                tmdbId = parsedTmdbId,
+                type = hist.mediaType,
+                category = "",
+                posterUrl = hist.posterUrl,
+                streamUrl = hist.nextEpisodeStreamUrl ?: "",
+                isAvailable = true,
+                isAdult = ContentClassifier.isAdultContent(hist.title, "")
+            )
+
+        val isAdultEntry = resolvedMedia.isAdult || ContentClassifier.isAdultContent(resolvedMedia.title, resolvedMedia.category)
+        if (isAdultEntry) return null
+        return ContinueWatchingUiModel(history = hist, mediaItem = resolvedMedia)
+    }
 
     val searchUiState: StateFlow<SearchUiState> = combine(
         _searchQuery.debounce(260),
@@ -455,7 +644,6 @@ class WebplayMainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FavoritesUiState())
 
-
     fun loginWithWebplay(login: String, password: String) {
         if (_authUiState.value.isLoading) return
         _authUiState.value = AuthUiState(isLoading = true, errorMessage = null)
@@ -481,8 +669,12 @@ class WebplayMainViewModel(
                     clientStatus = res.client.status,
                     clientExpiresAt = res.client.expiresAt
                 )
+                secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_USERNAME, login)
+                secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PASSWORD, password)
+
                 _authUiState.value = AuthUiState(isLoading = false, errorMessage = null)
                 val count = repository.syncManagedServersFromCentral(res.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
+                secureCredentialsStore?.let { syncPrimaryServerSecretsToVault(it) }
                 sessionManager.setLastSyncMessage("$count servidor(es) sincronizado(s) com o painel.")
                 syncEpgInBackgroundIfStale()
                 _categoryPreviews.value = emptyMap()
@@ -552,8 +744,9 @@ class WebplayMainViewModel(
                     )
                     _activationUiState.value = ActivationUiState()
                     val count = repository.syncManagedServersFromCentral(auth.servers, sessionManager, triggerCatalogSync = true, syncManager = syncManager)
+                    secureCredentialsStore?.let { syncPrimaryServerSecretsToVault(it) }
                     sessionManager.setLastSyncMessage("$count servidor(es) ativado(s) pelo painel.")
-                syncEpgInBackgroundIfStale()
+                    syncEpgInBackgroundIfStale()
                     _categoryPreviews.value = emptyMap()
                 } else if (res.status in setOf("expired", "cancelled", "used")) {
                     _activationUiState.update {
@@ -570,7 +763,7 @@ class WebplayMainViewModel(
                     }
                 }
             } catch (_: Throwable) {
-                // Erro temporário de rede durante polling: tenta novamente no próximo ciclo
+                // Erro temporário de rede durante polling
             }
         }
     }
@@ -602,6 +795,7 @@ class WebplayMainViewModel(
                     triggerCatalogSync = syncCatalog,
                     syncManager = syncManager
                 )
+                secureCredentialsStore?.let { syncPrimaryServerSecretsToVault(it) }
                 sessionManager.setLastSyncMessage("Painel sincronizado ($count servidor(es) ativo(s)).")
                 _categoryPreviews.value = emptyMap()
             } catch (e: CentralApiException) {
@@ -623,6 +817,7 @@ class WebplayMainViewModel(
                 centralApi.logout(token)
             }
             sessionManager.clearSession(revokedReason = null)
+            secureCredentialsStore?.clearAll()
             _authUiState.value = AuthUiState()
             _activationUiState.value = ActivationUiState()
         }
@@ -633,16 +828,32 @@ class WebplayMainViewModel(
         confirmPin: String,
         question: String,
         answer: String
-    ): Result<Unit> = parentalManager.setupPin(pin, confirmPin, question, answer)
+    ): Result<Unit> {
+        val result = parentalManager.setupPin(pin, confirmPin, question, answer)
+        if (result.isSuccess) {
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PARENTAL_PIN, pin)
+        }
+        return result
+    }
 
     fun setParentalEnabled(enabled: Boolean, currentPin: String? = null): Result<Unit> =
         parentalManager.setEnabled(enabled, currentPin)
 
-    fun changeParentalPin(currentPin: String, newPin: String, confirmNewPin: String): Result<Unit> =
-        parentalManager.changePin(currentPin, newPin, confirmNewPin)
+    fun changeParentalPin(currentPin: String, newPin: String, confirmNewPin: String): Result<Unit> {
+        val result = parentalManager.changePin(currentPin, newPin, confirmNewPin)
+        if (result.isSuccess) {
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PARENTAL_PIN, newPin)
+        }
+        return result
+    }
 
-    fun resetParentalPinWithRecovery(answer: String, newPin: String, confirmNewPin: String): Result<Unit> =
-        parentalManager.resetPinWithRecovery(answer, newPin, confirmNewPin)
+    fun resetParentalPinWithRecovery(answer: String, newPin: String, confirmNewPin: String): Result<Unit> {
+        val result = parentalManager.resetPinWithRecovery(answer, newPin, confirmNewPin)
+        if (result.isSuccess) {
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PARENTAL_PIN, newPin)
+        }
+        return result
+    }
 
     fun unlockParentalTemporarily(pin: String): Boolean = parentalManager.unlockTemporarily(pin)
 
@@ -759,7 +970,7 @@ class WebplayMainViewModel(
         _categoryPreviews.value = emptyMap()
     }
 
-    private val categoryPreviewTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val categoryPreviewTimestamps = ConcurrentHashMap<String, Long>()
     private val categoryPreviewTtlMs = 10 * 60 * 1000L
 
     fun loadCategoryPreviewIfNeeded(category: String, serverId: Long?, type: MediaType?) {
@@ -1106,7 +1317,6 @@ class WebplayMainViewModel(
         }
     }
 
-
     // --- Métodos de EPG (Guia Eletrônico de Programação) ---
 
     fun testEpgSourceUrl(url: String) {
@@ -1151,9 +1361,6 @@ class WebplayMainViewModel(
         syncManager.setEpgFrequency(frequency)
     }
 
-    /**
-     * Atualiza o EPG silenciosamente em segundo plano ao abrir o app caso esteja vazio ou vencido.
-     */
     fun syncEpgInBackgroundIfStale() {
         if (isPlaybackActive) return
         val epgFreq = syncManager.state.value.epgFrequency
@@ -1284,6 +1491,9 @@ class WebplayMainViewModel(
 
     fun addServer(customName: String, hostUrl: String, username: String, password: String) {
         viewModelScope.launch {
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_SERVER_URL, hostUrl)
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_USERNAME, username)
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PASSWORD, password)
             repository.addServerAndSync(customName, hostUrl, username, password)
             _categoryPreviews.value = emptyMap()
         }
@@ -1297,6 +1507,9 @@ class WebplayMainViewModel(
         password: String
     ) {
         viewModelScope.launch {
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_SERVER_URL, hostUrl)
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_USERNAME, username)
+            secureCredentialsStore?.putSecret(SecureCredentialsStore.KEY_PASSWORD, password)
             repository.updateServerAndSync(server, customName, hostUrl, username, password)
             _categoryPreviews.value = emptyMap()
         }
@@ -1328,6 +1541,33 @@ class WebplayMainViewModel(
         val mediaType: MediaType?,
         val hideAdult: Boolean
     )
+
+    companion object {
+        const val KEY_TMDB_API_KEY = "tmdb_api_key"
+
+        private fun resolveInitialTmdbApiKey(
+            context: Context?,
+            vault: SecureCredentialsStore?
+        ): String {
+            vault?.getSecret(KEY_TMDB_API_KEY)?.takeIf { it.isNotBlank() }?.let { return it }
+
+            if (context != null) {
+                // 1. Tenta BuildConfig.TMDB_API_KEY caso configurado no Gradle
+                runCatching {
+                    val buildConfigClass = Class.forName("${context.packageName}.BuildConfig")
+                    val field = buildConfigClass.getField("TMDB_API_KEY")
+                    (field.get(null) as? String)?.takeIf { it.isNotBlank() }
+                }.getOrNull()?.let { return it }
+
+                // 2. Tenta res/values/strings.xml (R.string.tmdb_api_key)
+                runCatching {
+                    val resId = context.resources.getIdentifier("tmdb_api_key", "string", context.packageName)
+                    if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+                }.getOrNull()?.let { return it }
+            }
+            return ""
+        }
+    }
 }
 
 class WebplayViewModelFactory(

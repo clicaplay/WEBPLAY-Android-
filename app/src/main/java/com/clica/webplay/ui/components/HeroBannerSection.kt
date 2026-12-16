@@ -192,7 +192,7 @@ fun HeroBannerSection(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = String.format("%.1f", item.imdbRating),
+                            text = String.format(java.util.Locale.US, "%.1f", item.imdbRating),
                             color = Color(0xFFF5C518),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold

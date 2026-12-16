@@ -26,7 +26,7 @@ class WebplayResilientDns : Dns {
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
-        val normalizedHost = hostname.trim().lowercase()
+        val normalizedHost = hostname.trim().lowercase(java.util.Locale.ROOT)
         val now = System.currentTimeMillis()
 
         cache[normalizedHost]?.let { entry ->
