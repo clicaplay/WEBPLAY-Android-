@@ -587,7 +587,10 @@ internal fun LeftCategorySidebar(
     onSelectCategory: (String) -> Unit,
     modifier: Modifier = Modifier,
     destaquesFocusRequester: FocusRequester? = null,
-    focusRequestNonce: Int = 0
+    focusRequestNonce: Int = 0,
+    pinnedFavoritesCount: Int? = null,
+    isFavoritesSelected: Boolean = false,
+    onSelectFavorites: (() -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
 
@@ -651,11 +654,23 @@ internal fun LeftCategorySidebar(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (onSelectFavorites != null) {
+                item(key = "cat_sidebar_favorites") {
+                    CategorySidebarRow(
+                        label = "Favoritos",
+                        count = pinnedFavoritesCount,
+                        selected = isFavoritesSelected,
+                        onClick = onSelectFavorites,
+                        leadingIcon = Icons.Default.Star,
+                        leadingIconTint = Color(0xFFFFC107)
+                    )
+                }
+            }
             item(key = "cat_sidebar_all") {
                 CategorySidebarRow(
                     label = "Destaques",
                     count = null,
-                    selected = activeCategoryName == null,
+                    selected = activeCategoryName == null && !isFavoritesSelected,
                     onClick = onSelectAll,
                     modifier = if (destaquesFocusRequester != null) {
                         Modifier.focusRequester(destaquesFocusRequester)
@@ -682,7 +697,9 @@ private fun CategorySidebarRow(
     count: Int?,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    leadingIconTint: Color = AccentRed
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -712,6 +729,15 @@ private fun CategorySidebarRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (isFocused) Color.White else leadingIconTint,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             text = label,
             color = if (isFocused || selected) Color.White else TextSecondary,

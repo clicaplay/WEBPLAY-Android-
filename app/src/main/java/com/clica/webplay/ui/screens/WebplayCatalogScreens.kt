@@ -371,6 +371,7 @@ internal fun LiveChannelsScreen(
     val homeState by viewModel.uiState.collectAsState()
     val parentalState by viewModel.parentalState.collectAsState()
     val epgNowNextMap by viewModel.epgNowNextMap.collectAsState()
+    val favoriteLiveChannels by viewModel.favoriteLiveChannels.collectAsState()
     var epgClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
@@ -383,6 +384,7 @@ internal fun LiveChannelsScreen(
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
     val listState = rememberLazyListState()
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var isFavoritesFilterActive by remember { mutableStateOf(false) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var nextOffset by remember { mutableStateOf(0) }
@@ -404,6 +406,34 @@ internal fun LiveChannelsScreen(
     }
 
     suspend fun loadPage(reset: Boolean) {
+        if (isFavoritesFilterActive) {
+            val myGen = if (reset) {
+                loadGeneration += 1
+                loadGeneration
+            } else {
+                loadGeneration
+            }
+            isLoading = true
+            try {
+                val resolvedFavorites = viewModel.resolveFavoriteChannelsToMediaItems(
+                    favorites = favoriteLiveChannels,
+                    serverIdFilter = selectedServerId
+                )
+                if (myGen != loadGeneration) return
+                channels = resolvedFavorites
+                nextOffset = resolvedFavorites.size
+                hasMore = false
+                if (resolvedFavorites.isNotEmpty()) {
+                    viewModel.loadEpgForChannels(resolvedFavorites)
+                }
+            } finally {
+                if (myGen == loadGeneration) {
+                    isLoading = false
+                }
+            }
+            return
+        }
+
         if (!reset && (isLoading || !hasMore)) return
         val myGen = if (reset) {
             loadGeneration += 1
@@ -439,10 +469,10 @@ internal fun LiveChannelsScreen(
     }
 
     var hasLoadedOnce by remember { mutableStateOf(false) }
-    LaunchedEffect(selectedServerId, selectedCategory, parentalState.isLocked) {
+    LaunchedEffect(selectedServerId, selectedCategory, isFavoritesFilterActive, parentalState.isLocked) {
         channels = emptyList()
         nextOffset = 0
-        hasMore = true
+        hasMore = !isFavoritesFilterActive
         isLoading = true
         loadPage(reset = true)
         hasLoadedOnce = true
@@ -450,8 +480,13 @@ internal fun LiveChannelsScreen(
             runCatching { listState.scrollToItem(0) }
         }
     }
+    LaunchedEffect(favoriteLiveChannels, isFavoritesFilterActive, selectedServerId, parentalState.isLocked) {
+        if (isFavoritesFilterActive && hasLoadedOnce) {
+            loadPage(reset = true)
+        }
+    }
     LaunchedEffect(homeState.totalCatalogCount) {
-        if (hasLoadedOnce && channels.isEmpty() && !isLoading && homeState.totalCatalogCount > 0) {
+        if (hasLoadedOnce && !isFavoritesFilterActive && channels.isEmpty() && !isLoading && homeState.totalCatalogCount > 0) {
             loadPage(reset = true)
         }
     }
@@ -461,10 +496,10 @@ internal fun LiveChannelsScreen(
             val layoutInfo = listState.layoutInfo
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val totalItems = layoutInfo.totalItemsCount
-            totalItems > 0 && lastVisibleIndex >= totalItems - 10 && hasMore && !isLoading
+            !isFavoritesFilterActive && totalItems > 0 && lastVisibleIndex >= totalItems - 10 && hasMore && !isLoading
         }
     }
-    LaunchedEffect(shouldLoadMore, nextOffset, selectedServerId, selectedCategory) {
+    LaunchedEffect(shouldLoadMore, nextOffset, selectedServerId, selectedCategory, isFavoritesFilterActive) {
         if (shouldLoadMore) {
             loadPage(reset = false)
         }
@@ -475,6 +510,7 @@ internal fun LiveChannelsScreen(
             focusRequestNonce > 0 &&
             focusRequestNonce != lastHandledFocusNonce
         ) {
+            isFavoritesFilterActive = false
             selectedCategory = null
             lastHandledFocusNonce = focusRequestNonce
         }
@@ -487,10 +523,22 @@ internal fun LiveChannelsScreen(
                     sectionTitle = "CATEGORIAS • CANAIS",
                     categories = channelCategories,
                     activeCategoryName = selectedCategory,
-                    onSelectAll = { selectedCategory = null },
-                    onSelectCategory = { cat -> selectedCategory = cat },
+                    onSelectAll = {
+                        isFavoritesFilterActive = false
+                        selectedCategory = null
+                    },
+                    onSelectCategory = { cat ->
+                        isFavoritesFilterActive = false
+                        selectedCategory = cat
+                    },
                     destaquesFocusRequester = destaquesFocusRequester,
                     focusRequestNonce = focusRequestNonce,
+                    pinnedFavoritesCount = favoriteLiveChannels.size,
+                    isFavoritesSelected = isFavoritesFilterActive,
+                    onSelectFavorites = {
+                        isFavoritesFilterActive = true
+                        selectedCategory = null
+                    },
                     modifier = Modifier.width(214.dp)
                 )
             }
@@ -519,7 +567,16 @@ internal fun LiveChannelsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (selectedCategory != null) {
+                            if (isFavoritesFilterActive) {
+                                Text(
+                                    text = "★ Favoritos (${favoriteLiveChannels.size})",
+                                    color = Color(0xFFFFC107),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (selectedCategory != null) {
                                 Text(
                                     text = selectedCategory!!,
                                     color = AccentRed,
@@ -532,7 +589,7 @@ internal fun LiveChannelsScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!isTvOrLargeScreen && channelCategories.isNotEmpty()) {
+                        if (!isTvOrLargeScreen && (channelCategories.isNotEmpty() || favoriteLiveChannels.isNotEmpty())) {
                             WebplayFocusIconButton(
                                 icon = Icons.Default.Menu,
                                 contentDescription = "Categorias",
@@ -580,8 +637,26 @@ internal fun LiveChannelsScreen(
                 Spacer(Modifier.height(10.dp))
 
                 if (channels.isEmpty() && !isLoading) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Nenhum canal ao vivo encontrado.", color = TextSecondary)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val emptyText = when {
+                            isFavoritesFilterActive && favoriteLiveChannels.isEmpty() ->
+                                "Nenhum canal favorito ainda. Use o marcador ao lado de um canal para adicioná-lo aqui."
+                            isFavoritesFilterActive && selectedServerId != null ->
+                                "Nenhum dos seus canais favoritos está disponível neste servidor."
+                            isFavoritesFilterActive ->
+                                "Os canais favoritos não estão disponíveis nos servidores ativos."
+                            else -> "Nenhum canal ao vivo encontrado."
+                        }
+                        Text(
+                            text = emptyText,
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
                     }
                 } else {
                     LazyColumn(
@@ -622,7 +697,7 @@ internal fun LiveChannelsScreen(
             }
         }
 
-        if (!isTvOrLargeScreen && showMobileCategoriesDrawer && channelCategories.isNotEmpty()) {
+        if (!isTvOrLargeScreen && showMobileCategoriesDrawer) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -634,11 +709,20 @@ internal fun LiveChannelsScreen(
                     categories = channelCategories,
                     activeCategoryName = selectedCategory,
                     onSelectAll = {
+                        isFavoritesFilterActive = false
                         selectedCategory = null
                         showMobileCategoriesDrawer = false
                     },
                     onSelectCategory = { cat ->
+                        isFavoritesFilterActive = false
                         selectedCategory = cat
+                        showMobileCategoriesDrawer = false
+                    },
+                    pinnedFavoritesCount = favoriteLiveChannels.size,
+                    isFavoritesSelected = isFavoritesFilterActive,
+                    onSelectFavorites = {
+                        isFavoritesFilterActive = true
+                        selectedCategory = null
                         showMobileCategoriesDrawer = false
                     },
                     modifier = Modifier
@@ -906,6 +990,49 @@ internal fun MyListScreen(
 ) {
     val scope = rememberCoroutineScope()
     val favState by viewModel.favoritesUiState.collectAsState()
+    val epgNowNextMap by viewModel.epgNowNextMap.collectAsState()
+    var epgClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            epgClockMs = System.currentTimeMillis()
+        }
+    }
+
+    val favoriteMoviesAndSeries = remember(favState.items) {
+        favState.items.filter { it.type != MediaType.LIVE_CHANNEL }
+    }
+    val favoriteChannelEntities = remember(favState.items) {
+        favState.items.filter { it.type == MediaType.LIVE_CHANNEL }
+    }
+
+    var resolvedChannelsMap by remember { mutableStateOf<Map<String, MediaItemEntity>>(emptyMap()) }
+    var resolvedChannelKeysLoaded by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(favoriteChannelEntities) {
+        if (favoriteChannelEntities.isEmpty()) {
+            resolvedChannelsMap = emptyMap()
+            resolvedChannelKeysLoaded = emptySet()
+            return@LaunchedEffect
+        }
+        val nextMap = LinkedHashMap<String, MediaItemEntity>(favoriteChannelEntities.size)
+        val loadedKeys = HashSet<String>(favoriteChannelEntities.size)
+        val toPrefetchEpg = ArrayList<MediaItemEntity>(favoriteChannelEntities.size)
+        for (fav in favoriteChannelEntities) {
+            val resolved = viewModel.resolveFavoriteToMediaItem(fav)
+            loadedKeys.add(fav.contentGroupKey)
+            if (resolved != null) {
+                nextMap[fav.contentGroupKey] = resolved
+                toPrefetchEpg.add(resolved)
+            }
+        }
+        resolvedChannelsMap = nextMap
+        resolvedChannelKeysLoaded = loadedKeys
+        if (toPrefetchEpg.isNotEmpty()) {
+            viewModel.loadEpgForChannels(toPrefetchEpg)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -984,7 +1111,12 @@ internal fun MyListScreen(
         Spacer(Modifier.height(12.dp))
 
         if (favState.items.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
                     text = "Nenhum item salvo na sua lista.",
                     color = TextSecondary,
@@ -992,98 +1124,388 @@ internal fun MyListScreen(
                 )
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 122.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(favState.items, key = { it.contentGroupKey }) { fav ->
-                    val context = LocalContext.current
-                    val favCardInteraction = remember { MutableInteractionSource() }
-                    val isFavCardFocused by favCardInteraction.collectIsFocusedAsState()
-                    val cardScale by animateFloatAsState(
-                        targetValue = if (isFavCardFocused) 1.06f else 1f,
-                        animationSpec = tween(140),
-                        label = "myListScale"
-                    )
-                    val cardBg by animateColorAsState(
-                        targetValue = if (isFavCardFocused) AccentRed.copy(alpha = 0.22f) else Color.Transparent,
-                        animationSpec = tween(140),
-                        label = "myListBg"
-                    )
-                    val cardBorder by animateColorAsState(
-                        targetValue = if (isFavCardFocused) Color.White else BorderSubtle,
-                        animationSpec = tween(140),
-                        label = "myListBorder"
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .scale(cardScale)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(cardBg)
-                            .clickable(interactionSource = favCardInteraction, indication = null) {
-                                scope.launch {
-                                    val resolved = viewModel.resolveFavoriteToMediaItem(fav)
-                                    if (resolved != null) onOpenItem(resolved)
-                                }
-                            }
-                            .padding(3.dp)
+            when (favState.selectedType) {
+                MediaType.LIVE_CHANNEL -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(178.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(BgGraphite)
-                                .border(
-                                    width = if (isFavCardFocused) 3.dp else 1.dp,
-                                    color = cardBorder,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                        ) {
-                            if (!fav.posterUrl.isNullOrBlank()) {
-                                val perf = remember(context) { DevicePerformanceProfile.get(context) }
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(fav.posterUrl)
-                                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
-                                        .crossfade(perf.enableCrossfade)
-                                        .build(),
-                                    contentDescription = fav.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                        items(favoriteChannelEntities, key = { it.contentGroupKey }) { fav ->
+                            val resolved = resolvedChannelsMap[fav.contentGroupKey]
+                            if (resolved != null) {
+                                LiveChannelRowCard(
+                                    channel = resolved,
+                                    epgInfo = epgNowNextMap[resolved.compositeId],
+                                    nowMs = epgClockMs,
+                                    isFavorite = true,
+                                    onToggleFavorite = { viewModel.removeFavorite(fav.contentGroupKey) },
+                                    onClick = { onOpenItem(resolved) }
                                 )
                             } else {
-                                MediaFallbackIcon(fav.type)
+                                FavoriteChannelPlaceholderRow(
+                                    fav = fav,
+                                    isStillLoading = fav.contentGroupKey !in resolvedChannelKeysLoaded,
+                                    onRemove = { viewModel.removeFavorite(fav.contentGroupKey) },
+                                    onClick = {
+                                        scope.launch {
+                                            val item = viewModel.resolveFavoriteToMediaItem(fav)
+                                            if (item != null) onOpenItem(item)
+                                        }
+                                    }
+                                )
                             }
-                            WebplayFocusIconButton(
-                                icon = Icons.Default.Close,
-                                contentDescription = "Remover",
-                                tint = Color.White,
-                                idleBackground = Color.Black.copy(alpha = 0.65f),
-                                onClick = { viewModel.removeFavorite(fav.contentGroupKey) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(30.dp)
+                        }
+                    }
+                }
+
+                MediaType.MOVIE, MediaType.SERIES -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 122.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(favoriteMoviesAndSeries, key = { it.contentGroupKey }) { fav ->
+                            MyListPosterCard(
+                                fav = fav,
+                                onOpen = {
+                                    scope.launch {
+                                        val resolved = viewModel.resolveFavoriteToMediaItem(fav)
+                                        if (resolved != null) onOpenItem(resolved)
+                                    }
+                                },
+                                onRemove = { viewModel.removeFavorite(fav.contentGroupKey) }
                             )
                         }
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            text = fav.title,
-                            color = if (isFavCardFocused) Color.White else TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (isFavCardFocused) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        )
+                    }
+                }
+
+                null -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (favoriteMoviesAndSeries.isNotEmpty()) {
+                            item(key = "mylist_section_vod_header") {
+                                Text(
+                                    text = "Filmes e Séries (${favoriteMoviesAndSeries.size})",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                                )
+                            }
+                            item(key = "mylist_section_vod_row") {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(bottom = 10.dp)
+                                ) {
+                                    items(favoriteMoviesAndSeries, key = { it.contentGroupKey }) { fav ->
+                                        MyListPosterCard(
+                                            fav = fav,
+                                            onOpen = {
+                                                scope.launch {
+                                                    val resolved = viewModel.resolveFavoriteToMediaItem(fav)
+                                                    if (resolved != null) onOpenItem(resolved)
+                                                }
+                                            },
+                                            onRemove = { viewModel.removeFavorite(fav.contentGroupKey) },
+                                            modifier = Modifier.width(126.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (favoriteChannelEntities.isNotEmpty()) {
+                            item(key = "mylist_section_live_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LiveTv,
+                                        contentDescription = null,
+                                        tint = AccentRed,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Canais ao Vivo (${favoriteChannelEntities.size})",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            items(favoriteChannelEntities, key = { it.contentGroupKey }) { fav ->
+                                val resolved = resolvedChannelsMap[fav.contentGroupKey]
+                                if (resolved != null) {
+                                    LiveChannelRowCard(
+                                        channel = resolved,
+                                        epgInfo = epgNowNextMap[resolved.compositeId],
+                                        nowMs = epgClockMs,
+                                        isFavorite = true,
+                                        onToggleFavorite = { viewModel.removeFavorite(fav.contentGroupKey) },
+                                        onClick = { onOpenItem(resolved) }
+                                    )
+                                } else {
+                                    FavoriteChannelPlaceholderRow(
+                                        fav = fav,
+                                        isStillLoading = fav.contentGroupKey !in resolvedChannelKeysLoaded,
+                                        onRemove = { viewModel.removeFavorite(fav.contentGroupKey) },
+                                        onClick = {
+                                            scope.launch {
+                                                val item = viewModel.resolveFavoriteToMediaItem(fav)
+                                                if (item != null) onOpenItem(item)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MyListPosterCard(
+    fav: FavoriteEntity,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val favCardInteraction = remember { MutableInteractionSource() }
+    val isFavCardFocused by favCardInteraction.collectIsFocusedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (isFavCardFocused) 1.06f else 1f,
+        animationSpec = tween(140),
+        label = "myListScale"
+    )
+    val cardBg by animateColorAsState(
+        targetValue = if (isFavCardFocused) AccentRed.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = tween(140),
+        label = "myListBg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (isFavCardFocused) Color.White else BorderSubtle,
+        animationSpec = tween(140),
+        label = "myListBorder"
+    )
+
+    Column(
+        modifier = modifier
+            .scale(cardScale)
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .clickable(interactionSource = favCardInteraction, indication = null, onClick = onOpen)
+            .padding(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(178.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(BgGraphite)
+                .border(
+                    width = if (isFavCardFocused) 3.dp else 1.dp,
+                    color = cardBorder,
+                    shape = RoundedCornerShape(10.dp)
+                )
+        ) {
+            if (!fav.posterUrl.isNullOrBlank()) {
+                val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(fav.posterUrl)
+                        .size(perf.posterThumbWidthPx, perf.posterThumbHeightPx)
+                        .crossfade(perf.enableCrossfade)
+                        .build(),
+                    contentDescription = fav.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                MediaFallbackIcon(fav.type)
+            }
+            WebplayFocusIconButton(
+                icon = Icons.Default.Close,
+                contentDescription = "Remover",
+                tint = Color.White,
+                idleBackground = Color.Black.copy(alpha = 0.65f),
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(30.dp)
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = fav.title,
+            color = if (isFavCardFocused) Color.White else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (isFavCardFocused) FontWeight.ExtraBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun FavoriteChannelPlaceholderRow(
+    fav: FavoriteEntity,
+    isStillLoading: Boolean,
+    onRemove: () -> Unit,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val rowInteraction = remember { MutableInteractionSource() }
+    val isRowFocused by rowInteraction.collectIsFocusedAsState()
+    val favInteraction = remember { MutableInteractionSource() }
+    val isFavFocused by favInteraction.collectIsFocusedAsState()
+    val channelFocusRequester = remember { FocusRequester() }
+    val removeFocusRequester = remember { FocusRequester() }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    isRowFocused -> AccentRed.copy(alpha = 0.26f)
+                    isFavFocused -> BgGraphiteLight
+                    else -> BgGraphite
+                }
+            )
+            .border(
+                width = if (isRowFocused || isFavFocused) 2.5.dp else 1.dp,
+                color = if (isRowFocused || isFavFocused) Color.White else BorderSubtle,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(channelFocusRequester)
+                .focusProperties { right = removeFocusRequester }
+                .onPreviewKeyEvent { keyEvent ->
+                    val isConfirm = keyEvent.key == Key.Enter ||
+                        keyEvent.key == Key.DirectionCenter ||
+                        keyEvent.key == Key.NumPadEnter
+                    when {
+                        keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight -> {
+                            runCatching { removeFocusRequester.requestFocus() }
+                            true
+                        }
+                        isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0 -> {
+                            onClick()
+                            true
+                        }
+                        isConfirm -> true
+                        else -> false
+                    }
+                }
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BgGraphiteLight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!fav.posterUrl.isNullOrBlank()) {
+                    val perf = remember(context) { DevicePerformanceProfile.get(context) }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(fav.posterUrl)
+                            .size(perf.logoSizePx, perf.logoSizePx)
+                            .crossfade(perf.enableCrossfade)
+                            .build(),
+                        contentDescription = fav.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                    )
+                } else {
+                    Icon(Icons.Default.LiveTv, contentDescription = null, tint = AccentRed)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = fav.title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (isStillLoading) "Carregando programação..." else "Canal indisponível no servidor ativo",
+                    color = TextSecondary.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .scale(if (isFavFocused) 1.12f else 1f)
+                .focusRequester(removeFocusRequester)
+                .focusProperties { left = channelFocusRequester }
+                .onPreviewKeyEvent { keyEvent ->
+                    val isConfirm = keyEvent.key == Key.Enter ||
+                        keyEvent.key == Key.DirectionCenter ||
+                        keyEvent.key == Key.NumPadEnter
+                    when {
+                        keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionLeft -> {
+                            runCatching { channelFocusRequester.requestFocus() }
+                            true
+                        }
+                        isConfirm && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0 -> {
+                            onRemove()
+                            true
+                        }
+                        isConfirm -> true
+                        else -> false
+                    }
+                }
+                .clip(CircleShape)
+                .background(if (isFavFocused) AccentRed else AccentRed.copy(alpha = 0.24f))
+                .border(
+                    width = if (isFavFocused) 2.5.dp else 1.dp,
+                    color = if (isFavFocused) Color.White else AccentRed,
+                    shape = CircleShape
+                )
+                .clickable(interactionSource = favInteraction, indication = null, onClick = onRemove),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bookmark,
+                contentDescription = "Remover dos favoritos",
+                tint = Color.White,
+                modifier = Modifier.size(21.dp)
+            )
         }
     }
 }
