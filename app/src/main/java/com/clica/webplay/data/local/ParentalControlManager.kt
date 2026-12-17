@@ -8,10 +8,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 data class ParentalControlState(
-    val isEnabled: Boolean = false,
-    val hasPin: Boolean = false,
+    val isEnabled: Boolean = true,
+    val hasPin: Boolean = true,
     val isTemporarilyUnlocked: Boolean = false,
-    val securityQuestion: String = ""
+    val securityQuestion: String = "",
+    val isUsingDefaultPin: Boolean = false
 ) {
     val isLocked: Boolean
         get() = isEnabled && hasPin && !isTemporarilyUnlocked
@@ -25,14 +26,36 @@ class ParentalControlManager(context: Context) {
     val state: StateFlow<ParentalControlState> = _state.asStateFlow()
 
     private fun loadInitialState(): ParentalControlState {
-        val enabled = prefs.getBoolean(KEY_ENABLED, false)
-        val hasPin = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
+        val storedHash = prefs.getString(KEY_PIN_HASH, null)
+        val storedSalt = prefs.getString(KEY_PIN_SALT, null)
+        if (storedHash.isNullOrBlank() || storedSalt.isNullOrBlank()) {
+            // Primeira execução ou atualização sem PIN configurado: já inicia bloqueado com PIN padrão 0000
+            val defaultSalt = generateSalt()
+            val defaultHash = hashWithSalt(DEFAULT_PIN, defaultSalt)
+            prefs.edit()
+                .putString(KEY_PIN_SALT, defaultSalt)
+                .putString(KEY_PIN_HASH, defaultHash)
+                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_USING_DEFAULT_PIN, true)
+                .apply()
+            return ParentalControlState(
+                isEnabled = true,
+                hasPin = true,
+                isTemporarilyUnlocked = false,
+                securityQuestion = "",
+                isUsingDefaultPin = true
+            )
+        }
+
+        val enabled = prefs.getBoolean(KEY_ENABLED, true)
         val question = prefs.getString(KEY_RECOVERY_QUESTION, "") ?: ""
+        val usingDefaultPin = prefs.getBoolean(KEY_USING_DEFAULT_PIN, false)
         return ParentalControlState(
-            isEnabled = enabled && hasPin,
-            hasPin = hasPin,
+            isEnabled = enabled,
+            hasPin = true,
             isTemporarilyUnlocked = false,
-            securityQuestion = question
+            securityQuestion = question,
+            isUsingDefaultPin = usingDefaultPin
         )
     }
 
@@ -71,13 +94,15 @@ class ParentalControlManager(context: Context) {
             .putString(KEY_RECOVERY_SALT, ansSalt)
             .putString(KEY_RECOVERY_HASH, ansHash)
             .putBoolean(KEY_ENABLED, enableImmediately)
+            .putBoolean(KEY_USING_DEFAULT_PIN, false)
             .apply()
 
         _state.value = ParentalControlState(
             isEnabled = enableImmediately,
             hasPin = true,
             isTemporarilyUnlocked = false,
-            securityQuestion = cleanQuestion
+            securityQuestion = cleanQuestion,
+            isUsingDefaultPin = false
         )
         return Result.success(Unit)
     }
@@ -120,7 +145,9 @@ class ParentalControlManager(context: Context) {
         prefs.edit()
             .putString(KEY_PIN_SALT, newSalt)
             .putString(KEY_PIN_HASH, newHash)
+            .putBoolean(KEY_USING_DEFAULT_PIN, false)
             .apply()
+        _state.value = _state.value.copy(isUsingDefaultPin = false)
         return Result.success(Unit)
     }
 
@@ -146,7 +173,9 @@ class ParentalControlManager(context: Context) {
         prefs.edit()
             .putString(KEY_PIN_SALT, newSalt)
             .putString(KEY_PIN_HASH, newHash)
+            .putBoolean(KEY_USING_DEFAULT_PIN, false)
             .apply()
+        _state.value = _state.value.copy(isUsingDefaultPin = false)
         return Result.success(Unit)
     }
 
@@ -188,5 +217,7 @@ class ParentalControlManager(context: Context) {
         private const val KEY_RECOVERY_QUESTION = "parental_recovery_q"
         private const val KEY_RECOVERY_SALT = "parental_recovery_salt"
         private const val KEY_RECOVERY_HASH = "parental_recovery_hash"
+        private const val KEY_USING_DEFAULT_PIN = "parental_using_default_pin"
+        const val DEFAULT_PIN = "0000"
     }
 }
