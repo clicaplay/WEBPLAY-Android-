@@ -1070,7 +1070,12 @@ internal fun ParentalControlSettingsDialog(
                 val res = onChangePin(currentPin.trim(), pin.trim(), confirmPin.trim())
                 feedback = res.exceptionOrNull()?.message ?: "PIN alterado com sucesso."
                 isError = res.isFailure
-                if (res.isSuccess) mode = "MANAGE"
+                if (res.isSuccess) {
+                    currentPin = ""
+                    pin = ""
+                    confirmPin = ""
+                    mode = "MANAGE"
+                }
             }
             "RESET" -> {
                 val res = onResetPin(answer.trim(), pin.trim(), confirmPin.trim())
@@ -1091,7 +1096,7 @@ internal fun ParentalControlSettingsDialog(
                 "SETUP" -> pinFocus.requestFocus()
                 "CHANGE" -> currentPinFocus.requestFocus()
                 "RESET" -> answerFocus.requestFocus()
-                else -> if (parentalState.isLocked) pinFocus.requestFocus() else primaryBtnFocus.requestFocus()
+                else -> if (parentalState.isLocked) pinFocus.requestFocus() else closeBtnFocus.requestFocus()
             }
         }
     }
@@ -1193,11 +1198,13 @@ internal fun ParentalControlSettingsDialog(
                             selected = mode == "CHANGE",
                             onClick = { mode = "CHANGE"; feedback = null }
                         )
-                        PremiumFilterPill(
-                            text = "Recuperar",
-                            selected = mode == "RESET",
-                            onClick = { mode = "RESET"; feedback = null }
-                        )
+                        if (parentalState.securityQuestion.isNotBlank()) {
+                            PremiumFilterPill(
+                                text = "Recuperar",
+                                selected = mode == "RESET",
+                                onClick = { mode = "RESET"; feedback = null }
+                            )
+                        }
                     }
                 }
 
@@ -1356,6 +1363,13 @@ internal fun ParentalControlSettingsDialog(
                         }
                     }
                     "CHANGE" -> {
+                        if (parentalState.isUsingDefaultPin) {
+                            Text(
+                                text = "PIN atual padrão: 0000. Informe 0000 abaixo para definir sua nova senha (4 a 6 dígitos).",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                         OutlinedTextField(
                             value = currentPin,
                             onValueChange = { currentPin = it; feedback = null },
@@ -1555,64 +1569,91 @@ internal fun ParentalControlSettingsDialog(
                     }
                     else -> {
                         Text(
-                            text = if (parentalState.isLocked) {
-                                "Bloqueio parental ativo (conteúdo adulto oculto)."
-                            } else {
-                                "Conteúdo adulto temporariamente desbloqueado."
+                            text = when {
+                                !parentalState.isEnabled ->
+                                    "Bloqueio parental desativado (conteúdo adulto liberado)."
+                                parentalState.isLocked ->
+                                    "Bloqueio parental ativo (conteúdo adulto oculto)."
+                                else ->
+                                    "Conteúdo adulto temporariamente desbloqueado nesta sessão."
                             },
                             color = TextSecondary,
                             fontSize = 13.sp
                         )
-                        if (parentalState.isLocked) {
-                            OutlinedTextField(
-                                value = pin,
-                                onValueChange = { pin = it; feedback = null },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                label = { Text("PIN para desbloquear temporariamente", color = TextSecondary) },
-                                colors = fieldColors,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(pinFocus)
-                                    .dpadFieldNav(downTarget = primaryBtnFocus)
+                        if (parentalState.isLocked && parentalState.isUsingDefaultPin) {
+                            Text(
+                                text = "PIN padrão inicial: 0000 (você pode liberar aqui ou trocar na aba Alterar PIN).",
+                                color = Color(0xFFFFC107),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        }
+                        when {
+                            !parentalState.isEnabled -> {
                                 ParentalFocusActionButton(
-                                    text = "Desbloquear",
+                                    text = "Ativar bloqueio",
                                     isPrimary = true,
                                     onClick = {
-                                        keyboardController?.hide()
-                                        if (onUnlockTemp(pin.trim())) {
-                                            feedback = "Desbloqueado temporariamente."
-                                            isError = false
-                                        } else {
-                                            feedback = "PIN incorreto."
-                                            isError = true
-                                        }
-                                    }
-                                )
-                                ParentalFocusActionButton(
-                                    text = "Desativar PIN",
-                                    isPrimary = false,
-                                    onClick = {
-                                        keyboardController?.hide()
-                                        val res = onSetEnabled(false, pin.trim())
-                                        feedback = res.exceptionOrNull()?.message ?: "Bloqueio parental desativado."
+                                        val res = onSetEnabled(true, null)
+                                        feedback = res.exceptionOrNull()?.message ?: "Bloqueio parental ativado."
                                         isError = res.isFailure
                                     }
                                 )
                             }
-                        } else {
-                            ParentalFocusActionButton(
-                                text = "Bloquear agora",
-                                isPrimary = true,
-                                onClick = {
-                                    onLockNow()
-                                    feedback = "Bloqueio reativado."
-                                    isError = false
+                            parentalState.isLocked -> {
+                                OutlinedTextField(
+                                    value = pin,
+                                    onValueChange = { pin = it; feedback = null },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    label = { Text("PIN para desbloquear ou desativar", color = TextSecondary) },
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(pinFocus)
+                                        .dpadFieldNav(downTarget = closeBtnFocus)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ParentalFocusActionButton(
+                                        text = "Desbloquear",
+                                        isPrimary = true,
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            if (onUnlockTemp(pin.trim())) {
+                                                pin = ""
+                                                feedback = "Desbloqueado temporariamente."
+                                                isError = false
+                                            } else {
+                                                feedback = "PIN incorreto."
+                                                isError = true
+                                            }
+                                        }
+                                    )
+                                    ParentalFocusActionButton(
+                                        text = "Desativar bloqueio",
+                                        isPrimary = false,
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            val res = onSetEnabled(false, pin.trim())
+                                            if (res.isSuccess) pin = ""
+                                            feedback = res.exceptionOrNull()?.message ?: "Bloqueio parental desativado."
+                                            isError = res.isFailure
+                                        }
+                                    )
                                 }
-                            )
+                            }
+                            else -> {
+                                ParentalFocusActionButton(
+                                    text = "Bloquear agora",
+                                    isPrimary = true,
+                                    onClick = {
+                                        onLockNow()
+                                        feedback = "Bloqueio reativado."
+                                        isError = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }

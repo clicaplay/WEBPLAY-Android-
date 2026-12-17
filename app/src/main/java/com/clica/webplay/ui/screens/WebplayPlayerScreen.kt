@@ -351,6 +351,7 @@ internal fun WebplayPlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
                 playWhenReady = true
@@ -827,6 +828,7 @@ internal fun WebplayPlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    keepScreenOn = true
                 }
             },
             update = { pv ->

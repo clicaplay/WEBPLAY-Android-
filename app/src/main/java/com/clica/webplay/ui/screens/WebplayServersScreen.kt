@@ -655,8 +655,10 @@ internal fun ServersManagementScreen(
                         Text(
                             text = when {
                                 !parentalState.hasPin -> "Não configurado — toque para definir PIN e recuperação"
+                                !parentalState.isEnabled -> "Bloqueio desativado — conteúdo adulto liberado"
+                                parentalState.isLocked && parentalState.isUsingDefaultPin -> "Bloqueio ativo (PIN padrão: 0000) — toque para liberar ou alterar"
                                 parentalState.isLocked -> "Bloqueio ativo — conteúdo adulto oculto"
-                                else -> "Configurado e desbloqueado temporariamente"
+                                else -> "Bloqueio ativo (desbloqueado temporariamente nesta sessão)"
                             },
                             color = TextSecondary,
                             fontSize = 12.sp

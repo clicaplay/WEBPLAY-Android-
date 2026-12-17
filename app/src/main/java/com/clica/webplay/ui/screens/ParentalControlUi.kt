@@ -80,6 +80,7 @@ fun ParentalControlSettingsSection(
                                 !parentalState.hasPin -> "Desativado (nenhum PIN configurado)"
                                 !parentalState.isEnabled -> "Desativado"
                                 parentalState.isTemporarilyUnlocked -> "Desbloqueado temporariamente nesta sessão"
+                                parentalState.isUsingDefaultPin -> "Ativo (PIN padrão: 0000) — conteúdo adulto oculto e bloqueado"
                                 else -> "Ativo — conteúdo adulto oculto e bloqueado"
                             },
                             color = Color.White,
@@ -158,11 +159,13 @@ fun ParentalControlSettingsSection(
                     }
                 }
 
-                TextButton(
-                    onClick = { showRecoveryDialog = true },
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Text("Esqueci o PIN (recuperar com segurança)", color = PcTextSecondary, fontSize = 12.sp)
+                if (parentalState.securityQuestion.isNotBlank()) {
+                    TextButton(
+                        onClick = { showRecoveryDialog = true },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("Esqueci o PIN (recuperar com segurança)", color = PcTextSecondary, fontSize = 12.sp)
+                    }
                 }
             }
         }
