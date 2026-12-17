@@ -35,6 +35,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class CategorySortOrder(val label: String) {
     ALPHA_ASC("A–Z"),
@@ -674,6 +675,17 @@ class WebplayMainViewModel(
         .map { it.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
+    val favoriteLiveChannels: StateFlow<List<FavoriteEntity>> =
+        parentalState.map { it.isLocked }.distinctUntilChanged()
+            .flatMapLatest { hideAdult ->
+                repository.favoriteDao.observeFavorites(
+                    hideAdult = hideAdult,
+                    type = MediaType.LIVE_CHANNEL,
+                    searchPattern = ""
+                )
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val favoritesUiState: StateFlow<FavoritesUiState> = combine(
         parentalState.map { it.isLocked }.distinctUntilChanged(),
         _favTypeFilter,
@@ -974,6 +986,45 @@ class WebplayMainViewModel(
             if (best != null) return best
         }
         return repository.mediaDao.getItemByCompositeId(fav.representativeCompositeId)
+    }
+
+    /**
+     * Resolve canais favoritos para seus melhores representantes ativos (com qualidade e EPG).
+     * Quando serverIdFilter é informado, prioriza a variante daquele servidor se existir.
+     */
+    suspend fun resolveFavoriteChannelsToMediaItems(
+        favorites: List<FavoriteEntity>,
+        serverIdFilter: Long? = null
+    ): List<MediaItemEntity> = withContext(Dispatchers.IO) {
+        if (favorites.isEmpty()) return@withContext emptyList()
+        val liveFavs = favorites.filter { it.type == MediaType.LIVE_CHANNEL }
+        if (liveFavs.isEmpty()) return@withContext emptyList()
+
+        liveFavs.mapNotNull { fav ->
+            val best = if (fav.logicalChannelKey.isNotBlank()) {
+                repository.mediaDao.getBestRepresentativeForChannel(fav.logicalChannelKey)
+            } else {
+                null
+            }
+            if (serverIdFilter == null) {
+                best ?: repository.mediaDao.getItemByCompositeId(fav.representativeCompositeId)
+            } else {
+                when {
+                    best != null && best.serverId == serverIdFilter -> best
+                    fav.logicalChannelKey.isNotBlank() -> {
+                        val serverSourceId = repository.mediaDao
+                            .getChannelQualitySourcesSync(fav.logicalChannelKey)
+                            .firstOrNull { it.serverId == serverIdFilter }
+                            ?.compositeId
+                        serverSourceId?.let { repository.mediaDao.getItemByCompositeId(it) }
+                    }
+                    else -> {
+                        repository.mediaDao.getItemByCompositeId(fav.representativeCompositeId)
+                            ?.takeIf { it.serverId == serverIdFilter }
+                    }
+                }
+            }
+        }.distinctBy { it.logicalChannelKey.ifBlank { it.compositeId } }
     }
 
     fun migrateLegacyFavoritesIfNeeded(context: Context) {
