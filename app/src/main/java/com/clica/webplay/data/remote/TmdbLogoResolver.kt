@@ -22,6 +22,7 @@ class TmdbLogoResolver(
     }
 
     private val memoryCache = LruCache<String, String>(200)
+    private val overviewCache = LruCache<String, String>(200)
 
     enum class MediaType(val pathSegment: String) {
         MOVIE("movie"),
@@ -112,5 +113,52 @@ class TmdbLogoResolver(
 
         memoryCache.put(cacheKey, resolvedUrl ?: NO_LOGO_SENTINEL)
         resolvedUrl
+    }
+
+    /**
+     * Busca a sinopse oficial em pt-BR no TMDB para substituir textos vazios ou com acentuação corrompida.
+     */
+    suspend fun getOverviewPtBr(
+        tmdbId: Int,
+        mediaType: MediaType
+    ): String? = withContext(Dispatchers.IO) {
+        if (tmdbId <= 0 || tmdbApiKey.isBlank()) return@withContext null
+
+        val cacheKey = "ov_${mediaType.pathSegment}_$tmdbId"
+        overviewCache.get(cacheKey)?.let { cached ->
+            return@withContext if (cached == NO_LOGO_SENTINEL) null else cached
+        }
+
+        val url = "$TMDB_BASE_URL/${mediaType.pathSegment}/$tmdbId" +
+            "?api_key=$tmdbApiKey&language=pt-BR"
+
+        var conn: HttpURLConnection? = null
+        val overview = try {
+            conn = WebplayResilientDns.openResilientConnection(
+                urlString = url,
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 10_000
+            ).apply {
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+            }
+
+            if (conn.responseCode !in 200..299) {
+                null
+            } else {
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                json.optString("overview", "")
+                    .trim()
+                    .takeIf { it.isNotBlank() && it != "null" }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+
+        overviewCache.put(cacheKey, overview ?: NO_LOGO_SENTINEL)
+        overview
     }
 }

@@ -23,6 +23,9 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.Normalizer
@@ -70,7 +73,8 @@ data class VodInfoResult(
     val genre: String?,
     val duration: String?,
     val rating: String?,
-    val ageRating: String?
+    val ageRating: String?,
+    val hasCorruptedSynopsis: Boolean = false
 )
 
 data class SeriesEpisodeItem(
@@ -98,7 +102,8 @@ data class SeriesInfoResult(
     val genre: String?,
     val releaseDate: String?,
     val rating: String?,
-    val seasons: List<SeriesSeasonGroup>
+    val seasons: List<SeriesSeasonGroup>,
+    val hasCorruptedSynopsis: Boolean = false
 )
 
 object PortugueseTextSanitizer {
@@ -138,7 +143,7 @@ object PortugueseTextSanitizer {
         "Ã¢" to "â", "Ã‚" to "Â",
         "Ãª" to "ê", "ÃŠ" to "Ê",
         "Ã´" to "ô", "Ã”" to "Ô",
-        "Ã " to "à", "Ã€" to "À",
+        "Ã " to "à", "Ã\u00A0" to "à", "Ã€" to "À",
         "Ã¼" to "ü", "Ãœ" to "Ü",
         "â€“" to "–", "â€”" to "—",
         "â€œ" to "“", "â€\u009d" to "”",
@@ -407,8 +412,32 @@ object PortugueseTextSanitizer {
             rule("${WB_START}car\\?ter${WB_END}") { m -> preserveCase("caráter", m.value) },
             rule("${WB_START}l\\?der(es)?${WB_END}") { m -> preserveCase("líder${m.groupValues[1]}", m.value) },
             rule("${WB_START}rev\\?lver(es)?${WB_END}") { m -> preserveCase("revólver${m.groupValues[1]}", m.value) },
-            rule("${WB_START}cad\\?ver(es)?${WB_END}") { m -> preserveCase("cadáver${m.groupValues[1]}", m.value) }
+            rule("${WB_START}cad\\?ver(es)?${WB_END}") { m -> preserveCase("cadáver${m.groupValues[1]}", m.value) },
+            rule("${WB_START}filad\\?lfia${WB_END}") { m -> preserveCase("filadélfia", m.value) },
+            rule("${WB_START}am\\?ric(a|as|an[ao]s?)${WB_END}") { m -> preserveCase("améric${m.groupValues[1]}", m.value) },
+            rule("${WB_START}b\\?lgic(a|as)${WB_END}") { m -> preserveCase("bélgic${m.groupValues[1]}", m.value) },
+            rule("${WB_START}m\\?xico${WB_END}") { m -> preserveCase("méxico", m.value) },
+            rule("${WB_START}t\\?quio${WB_END}") { m -> preserveCase("tóquio", m.value) },
+            rule("${WB_START}j\\?piter${WB_END}") { m -> preserveCase("júpiter", m.value) },
+            rule("${WB_START}estrat\\?gi(a|as)${WB_END}") { m -> preserveCase("estratégi${m.groupValues[1]}", m.value) },
+            rule("${WB_START}c\\?rebro(s?)${WB_END}") { m -> preserveCase("cérebro${m.groupValues[1]}", m.value) },
+            rule("${WB_START}h\\?rcules${WB_END}") { m -> preserveCase("hércules", m.value) },
+            rule("${WB_START}g\\?me([ao]s?)${WB_END}") { m -> preserveCase("gême${m.groupValues[1]}", m.value) },
+            rule("${WB_START}sil\\?ncio(s?)${WB_END}") { m -> preserveCase("silêncio${m.groupValues[1]}", m.value) },
+            rule("${WB_START}fen\\?meno(s?)${WB_END}") { m -> preserveCase("fenômeno${m.groupValues[1]}", m.value) }
         )
+    }
+
+    private const val CRASE_FOLLOWERS =
+        "noite|tarde|manh[ãa]|esquerda|direita|frente|beira|base|prova|venda|deriva|vontade|for[çc]a|procura|espera|medida|primeira|segunda|[úu]ltima|tona|toa|vista|luz|sombra|porta|mesa|morte|vida|guerra|cidade|casa|escola|igreja|pol[íi]cia|justi[çc]a|altura|disposi[çc][ãa]o|dist[âa]ncia|margem|merc[êe]|sua|minha|nossa|hora|vez|custa|moda|paisana|parte|m[ãa]o"
+
+    private val CORRUPTED_ACCENT_REGEX = Regex(
+        "[A-Za-zÀ-ÿ]\\?[A-Za-zÀ-ÿ]|(?:^|\\s)\\?(?:\\s|$)|\\uFFFD|Ã[§£µ¡©\\u00AD³º¢ª´¼\\u0081\\u008D\\u00A0]"
+    )
+
+    fun hasCorruptedAccentHint(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        return CORRUPTED_ACCENT_REGEX.containsMatchIn(raw)
     }
 
     private val standaloneRules: List<ReplacementRule> by lazy {
@@ -419,11 +448,18 @@ object PortugueseTextSanitizer {
             rule("${WB_START}\\?quilo${WB_END}") { m ->
                 preserveCase("àquilo", m.value)
             },
-            rule("\\b(n[ãa]o|ele|ela|eles|elas|isso|isto|aquilo|tudo|nada|quem|que|qual|onde|j[áa]|ainda|tamb[ée]m|s[óo]|hoje|agora|sempre|nunca|voc[êe])\\s+\\?\\s+") { m ->
-                "${m.groupValues[1]} é "
-            },
-            ReplacementRule(Regex("(?<=[a-zà-ÿ0-9,;:])\\s+\\?\\s+(?=[a-zà-ÿ])")) { " à " },
-            ReplacementRule(Regex("^\\?\\s+(?=[a-zà-ÿ])")) { "À " }
+            ReplacementRule(
+                Regex("^\\?\\s+(?=(?:$CRASE_FOLLOWERS)${WB_END})", RegexOption.IGNORE_CASE)
+            ) { "À " },
+            ReplacementRule(
+                Regex("^\\?\\s+(?=[a-zà-ÿ])", RegexOption.IGNORE_CASE)
+            ) { "É " },
+            ReplacementRule(
+                Regex("(?<=[a-zà-ÿ0-9,;:\"'\\)])\\s+\\?\\s+(?=(?:$CRASE_FOLLOWERS)${WB_END})", RegexOption.IGNORE_CASE)
+            ) { " à " },
+            ReplacementRule(
+                Regex("(?<=[a-zà-ÿ0-9,;:\"'\\)])\\s+\\?\\s+(?=[a-zà-ÿ])", RegexOption.IGNORE_CASE)
+            ) { " é " }
         )
     }
 
@@ -670,9 +706,10 @@ class IptvApiService {
             ?: movieData?.optString("name")?.takeIf { it.isNotBlank() && it != "null" })
             ?.let { PortugueseTextSanitizer.sanitize(it) }
 
-        val synopsis = (infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+        val rawSynopsis = (infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
             ?: infoObj?.optString("description")?.takeIf { it.isNotBlank() && it != "null" })
-            ?.let { PortugueseTextSanitizer.sanitize(it) }
+        val hasCorruptedSynopsis = PortugueseTextSanitizer.hasCorruptedAccentHint(rawSynopsis)
+        val synopsis = rawSynopsis?.let { PortugueseTextSanitizer.sanitize(it) }
 
         val poster = sanitizeImageUrl(
             infoObj?.optString("movie_image")?.takeIf { it.isNotBlank() && it != "null" }
@@ -717,7 +754,8 @@ class IptvApiService {
             genre = genre,
             duration = duration,
             rating = rating,
-            ageRating = ageRating
+            ageRating = ageRating,
+            hasCorruptedSynopsis = hasCorruptedSynopsis
         )
     }
 
@@ -733,8 +771,9 @@ class IptvApiService {
         val root = fetchJsonObject(urlStr)
 
         val infoObj = root.optJSONObject("info")
-        val synopsis = infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
-            ?.let { PortugueseTextSanitizer.sanitize(it) }
+        val rawSynopsis = infoObj?.optString("plot")?.takeIf { it.isNotBlank() && it != "null" }
+        val hasCorruptedSynopsis = PortugueseTextSanitizer.hasCorruptedAccentHint(rawSynopsis)
+        val synopsis = rawSynopsis?.let { PortugueseTextSanitizer.sanitize(it) }
         val cover = sanitizeImageUrl(infoObj?.optString("cover")?.takeIf { it.isNotBlank() && it != "null" }, cleanHost)
         val genre = infoObj?.optString("genre")?.takeIf { it.isNotBlank() && it != "null" }
             ?.let { PortugueseTextSanitizer.sanitize(it) }
@@ -853,7 +892,8 @@ class IptvApiService {
             genre = genre,
             releaseDate = releaseDate,
             rating = rating,
-            seasons = seasonGroups.sortedBy { it.seasonNumber }
+            seasons = seasonGroups.sortedBy { it.seasonNumber },
+            hasCorruptedSynopsis = hasCorruptedSynopsis
         )
     }
 
@@ -928,7 +968,7 @@ class IptvApiService {
                 MediaType.SERIES -> "Séries"
             }
 
-            JsonReader(InputStreamReader(countingStream, "UTF-8")).use { reader ->
+            JsonReader(InputStreamReader(countingStream, resolveReaderCharsetName(conn.contentType))).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return 0
                 // Só limpa os registros antigos desse tipo após confirmar resposta válida do servidor
@@ -1104,7 +1144,7 @@ class IptvApiService {
         try {
             conn = openWithFallbackUserAgents(urlStr)
             if (conn.responseCode !in 200..299) return map
-            JsonReader(InputStreamReader(conn.inputStream, "UTF-8")).use { reader ->
+            JsonReader(InputStreamReader(conn.inputStream, resolveReaderCharsetName(conn.contentType))).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
                 reader.beginArray()
@@ -1298,8 +1338,49 @@ class IptvApiService {
             if (isError) conn.errorStream ?: conn.inputStream else conn.inputStream
         }.getOrNull() ?: return ""
         return runCatching {
-            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val bytes = stream.use { it.readBytes() }
+            decodeResponseBytes(bytes, conn.contentType)
         }.getOrDefault("")
+    }
+
+    private fun extractDeclaredCharset(contentType: String?): Charset? {
+        if (contentType.isNullOrBlank()) return null
+        val match = Regex("charset\\s*=\\s*\"?([A-Za-z0-9._-]+)\"?", RegexOption.IGNORE_CASE)
+            .find(contentType) ?: return null
+        val name = match.groupValues[1].trim()
+        return runCatching { Charset.forName(name) }.getOrNull()
+    }
+
+    private fun resolveReaderCharsetName(contentType: String?): String {
+        val declared = extractDeclaredCharset(contentType) ?: return "UTF-8"
+        return if (declared.name().equals("ISO-8859-1", ignoreCase = true)) {
+            runCatching { Charset.forName("windows-1252").name() }.getOrDefault(declared.name())
+        } else {
+            declared.name()
+        }
+    }
+
+    private fun decodeResponseBytes(bytes: ByteArray, contentType: String?): String {
+        val declared = extractDeclaredCharset(contentType)
+        if (declared != null && !declared.name().equals("UTF-8", ignoreCase = true)) {
+            val mapped = if (declared.name().equals("ISO-8859-1", ignoreCase = true)) {
+                runCatching { Charset.forName("windows-1252") }.getOrDefault(declared)
+            } else {
+                declared
+            }
+            return String(bytes, mapped)
+        }
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: Throwable) {
+            val fallback = runCatching { Charset.forName("windows-1252") }
+                .getOrDefault(Charsets.ISO_8859_1)
+            String(bytes, fallback)
+        }
     }
 
     private fun tryExtractJsonObject(cleaned: String): JSONObject? {
