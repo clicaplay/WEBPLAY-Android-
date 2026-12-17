@@ -1172,7 +1172,25 @@ class WebplayMainViewModel(
 
         viewModelScope.launch {
             try {
-                val result = apiService.fetchVodInfo(server, vodId)
+                val rawResult = apiService.fetchVodInfo(server, vodId)
+                val result = if (rawResult.synopsis.isNullOrBlank() || rawResult.hasCorruptedSynopsis) {
+                    val tmdbInt = repository.mediaDao.getItemByCompositeId("${serverId}_vod_${vodId.trim()}")
+                        ?.tmdbId
+                        ?.trim()
+                        ?.toIntOrNull()
+                    val tmdbOverview = if (tmdbInt != null && tmdbInt > 0) {
+                        tmdbLogoResolver.getOverviewPtBr(tmdbInt, TmdbLogoResolver.MediaType.MOVIE)
+                    } else {
+                        null
+                    }
+                    if (!tmdbOverview.isNullOrBlank()) {
+                        rawResult.copy(synopsis = tmdbOverview, hasCorruptedSynopsis = false)
+                    } else {
+                        rawResult
+                    }
+                } else {
+                    rawResult
+                }
                 val base = _vodInfoCache.value.let { m -> if (m.size >= maxDetailsCacheSize) m.entries.drop(4).associate { it.key to it.value } else m }
                 _vodInfoCache.value = base + (
                     key to VodInfoUiState(isLoading = false, data = result, errorMessage = null)
@@ -1202,7 +1220,25 @@ class WebplayMainViewModel(
 
         viewModelScope.launch {
             try {
-                val result = apiService.fetchSeriesInfo(server, seriesId)
+                val rawResult = apiService.fetchSeriesInfo(server, seriesId)
+                val result = if (rawResult.synopsis.isNullOrBlank() || rawResult.hasCorruptedSynopsis) {
+                    val tmdbInt = repository.mediaDao.getItemByCompositeId("${serverId}_ser_${seriesId.trim()}")
+                        ?.tmdbId
+                        ?.trim()
+                        ?.toIntOrNull()
+                    val tmdbOverview = if (tmdbInt != null && tmdbInt > 0) {
+                        tmdbLogoResolver.getOverviewPtBr(tmdbInt, TmdbLogoResolver.MediaType.TV)
+                    } else {
+                        null
+                    }
+                    if (!tmdbOverview.isNullOrBlank()) {
+                        rawResult.copy(synopsis = tmdbOverview, hasCorruptedSynopsis = false)
+                    } else {
+                        rawResult
+                    }
+                } else {
+                    rawResult
+                }
                 val base = _seriesInfoCache.value.let { m -> if (m.size >= maxDetailsCacheSize) m.entries.drop(4).associate { it.key to it.value } else m }
                 _seriesInfoCache.value = base + (
                     key to SeriesInfoUiState(isLoading = false, data = result, errorMessage = null)
