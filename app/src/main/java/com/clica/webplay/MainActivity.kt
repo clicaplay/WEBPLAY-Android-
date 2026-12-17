@@ -3,6 +3,7 @@ package com.clica.webplay
 import android.content.ComponentCallbacks2
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -88,8 +89,14 @@ class MainActivity : ComponentActivity() {
         WebplayPerfMonitor.logMemorySnapshot(applicationContext, "low_memory")
     }
 
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val app = webplayApp
 
