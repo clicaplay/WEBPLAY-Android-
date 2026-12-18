@@ -12,7 +12,8 @@ data class ParentalControlState(
     val hasPin: Boolean = true,
     val isTemporarilyUnlocked: Boolean = false,
     val securityQuestion: String = "",
-    val isUsingDefaultPin: Boolean = false
+    val isUsingDefaultPin: Boolean = false,
+    val lockedChannelKeys: Set<String> = emptySet()
 ) {
     val isLocked: Boolean
         get() = isEnabled && hasPin && !isTemporarilyUnlocked
@@ -50,12 +51,17 @@ class ParentalControlManager(context: Context) {
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
         val question = prefs.getString(KEY_RECOVERY_QUESTION, "") ?: ""
         val usingDefaultPin = prefs.getBoolean(KEY_USING_DEFAULT_PIN, false)
+        val lockedChannels = prefs.getStringSet(KEY_LOCKED_CHANNELS, emptySet())
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
         return ParentalControlState(
             isEnabled = enabled,
             hasPin = true,
             isTemporarilyUnlocked = false,
             securityQuestion = question,
-            isUsingDefaultPin = usingDefaultPin
+            isUsingDefaultPin = usingDefaultPin,
+            lockedChannelKeys = lockedChannels
         )
     }
 
@@ -189,6 +195,32 @@ class ParentalControlManager(context: Context) {
         _state.value = _state.value.copy(isTemporarilyUnlocked = false)
     }
 
+    fun isChannelLocked(channelKey: String): Boolean {
+        val clean = channelKey.trim()
+        return clean.isNotBlank() && clean in _state.value.lockedChannelKeys
+    }
+
+    fun toggleChannelLocked(channelKey: String): Boolean {
+        val clean = channelKey.trim()
+        if (clean.isBlank()) return false
+        val current = _state.value.lockedChannelKeys.toMutableSet()
+        val nowLocked = if (clean in current) {
+            current.remove(clean)
+            false
+        } else {
+            current.add(clean)
+            true
+        }
+        prefs.edit().putStringSet(KEY_LOCKED_CHANNELS, current.toSet()).apply()
+        _state.value = _state.value.copy(lockedChannelKeys = current.toSet())
+        return nowLocked
+    }
+
+    fun unlockAllChannels() {
+        prefs.edit().remove(KEY_LOCKED_CHANNELS).apply()
+        _state.value = _state.value.copy(lockedChannelKeys = emptySet())
+    }
+
     private fun generateSalt(): String {
         val bytes = ByteArray(16)
         SecureRandom().nextBytes(bytes)
@@ -218,6 +250,7 @@ class ParentalControlManager(context: Context) {
         private const val KEY_RECOVERY_SALT = "parental_recovery_salt"
         private const val KEY_RECOVERY_HASH = "parental_recovery_hash"
         private const val KEY_USING_DEFAULT_PIN = "parental_using_default_pin"
+        private const val KEY_LOCKED_CHANNELS = "parental_locked_channels"
         const val DEFAULT_PIN = "0000"
     }
 }
