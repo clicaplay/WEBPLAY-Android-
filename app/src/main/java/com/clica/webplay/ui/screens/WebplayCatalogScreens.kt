@@ -570,7 +570,7 @@ internal fun LiveChannelsScreen(
                             if (isFavoritesFilterActive) {
                                 Text(
                                     text = "★ Favoritos (${favoriteLiveChannels.size})",
-                                    color = Color(0xFFFFC107),
+                                    color = RatingGold,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,

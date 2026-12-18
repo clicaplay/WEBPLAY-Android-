@@ -44,7 +44,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.clica.webplay.ui.theme.WebplayAccentRed
+import com.clica.webplay.ui.theme.WebplayBgDeep
 import com.clica.webplay.ui.theme.WebplayFocusBorderColor
+import com.clica.webplay.ui.theme.WebplayRatingGold
+import com.clica.webplay.ui.theme.WebplayTextPrimary
+import com.clica.webplay.ui.theme.WebplayTextSecondary
 import com.clica.webplay.ui.theme.webplayTvFocusable
 
 data class HeroBannerItem(
@@ -74,7 +78,7 @@ fun HeroBannerSection(
     var logoLoadFailed by remember(item.id, item.clearLogoUrl) { mutableStateOf(false) }
 
     val bannerHeight = if (isTvLayout) 410.dp else 330.dp
-    val backgroundCanvasColor = Color(0xFF0B0E14)
+    val backgroundCanvasColor = WebplayBgDeep
 
     Box(
         modifier = modifier
@@ -136,8 +140,8 @@ fun HeroBannerSection(
             if (!item.categoryTag.isNullOrBlank()) {
                 Text(
                     text = item.categoryTag.uppercase(),
-                    color = WebplayFocusBorderColor,
-                    fontSize = 11.sp,
+                    color = WebplayAccentRed,
+                    fontSize = if (isTvLayout) 13.sp else 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.4.sp
                 )
@@ -181,19 +185,19 @@ fun HeroBannerSection(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFF5C518).copy(alpha = 0.18f))
+                            .background(WebplayRatingGold.copy(alpha = 0.18f))
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = "IMDb",
-                            tint = Color(0xFFF5C518),
+                            tint = WebplayRatingGold,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = String.format(java.util.Locale.US, "%.1f", item.imdbRating),
-                            color = Color(0xFFF5C518),
+                            color = WebplayRatingGold,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -203,7 +207,7 @@ fun HeroBannerSection(
                 if (!item.year.isNullOrBlank()) {
                     Text(
                         text = item.year,
-                        color = Color(0xFFD0D7E3),
+                        color = WebplayTextPrimary.copy(alpha = 0.88f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -219,7 +223,7 @@ fun HeroBannerSection(
                         Text(
                             text = item.qualityBadge,
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = if (isTvLayout) 12.sp else 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -230,10 +234,10 @@ fun HeroBannerSection(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = item.overview,
-                    color = Color(0xFFB8C1D1),
+                    color = WebplayTextSecondary,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    fontSize = if (isTvLayout) 15.sp else 13.sp,
+                    lineHeight = if (isTvLayout) 21.sp else 18.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -277,7 +281,7 @@ fun HeroBannerSection(
                         text = "Assistir",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = if (isTvLayout) 15.sp else 14.sp
                     )
                 }
 

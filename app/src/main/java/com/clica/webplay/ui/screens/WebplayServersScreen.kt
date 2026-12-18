@@ -99,6 +99,7 @@ import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.theme.WebplayStatusWarning
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -403,7 +404,7 @@ internal fun ServersManagementScreen(
                                     .background(
                                         when (srv.connectionStatus) {
                                             ConnectionStatus.ONLINE -> StatusOnline
-                                            ConnectionStatus.SYNCING -> Color(0xFFF59E0B)
+                                            ConnectionStatus.SYNCING -> WebplayStatusWarning
                                             else -> StatusOffline
                                         },
                                         CircleShape

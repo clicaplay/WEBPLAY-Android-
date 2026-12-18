@@ -1,5 +1,14 @@
 <resources>
     <style name="Theme.WEBPLAY" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0D0D0F</item>
+        <item name="android:windowBackground">#080A0F</item>
+        <item name="android:statusBarColor">#080A0F</item>
+        <item name="android:navigationBarColor">#080A0F</item>
+    </style>
+
+    <style name="Theme.WEBPLAY.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#080A0F</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_mark</item>
+        <item name="windowSplashScreenAnimationDuration">260</item>
+        <item name="postSplashScreenTheme">@style/Theme.WEBPLAY</item>
     </style>
 </resources>

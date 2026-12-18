@@ -6,15 +6,14 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
 import coil.request.ImageRequest
@@ -23,6 +22,7 @@ import com.clica.webplay.data.util.WebplayPerfMonitor
 import com.clica.webplay.ui.screens.IntroSplashScreen
 import com.clica.webplay.ui.screens.WebplayAuthScreen
 import com.clica.webplay.ui.screens.WebplayRootApp
+import com.clica.webplay.ui.theme.WebplayTheme
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import com.clica.webplay.ui.viewmodel.WebplayViewModelFactory
 
@@ -95,24 +95,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val app = webplayApp
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFFE50914),
-                    onPrimary = Color.White,
-                    secondary = Color(0xFFB81D24),
-                    background = Color(0xFF08080A),
-                    surface = Color(0xFF141418),
-                    surfaceVariant = Color(0xFF1E1E24),
-                    onBackground = Color.White,
-                    onSurface = Color.White
-                )
-            ) {
+            val isTvLayout = LocalConfiguration.current.smallestScreenWidthDp >= 600
+            WebplayTheme(isTvLayout = isTvLayout) {
                 var showIntro by rememberSaveable { mutableStateOf(!introPlayedInSession) }
                 val vm: WebplayMainViewModel = viewModel(
                     factory = WebplayViewModelFactory(

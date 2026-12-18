@@ -1583,7 +1583,7 @@ internal fun ParentalControlSettingsDialog(
                         if (parentalState.isLocked && parentalState.isUsingDefaultPin) {
                             Text(
                                 text = "PIN padrão inicial: 0000 (você pode liberar aqui ou trocar na aba Alterar PIN).",
-                                color = Color(0xFFFFC107),
+                                color = RatingGold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )

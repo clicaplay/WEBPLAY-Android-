@@ -71,7 +71,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clica.webplay.ui.theme.WebplayAccentRed
+import com.clica.webplay.ui.theme.WebplayBgDeep
+import com.clica.webplay.ui.theme.WebplayBgSurface
 import com.clica.webplay.ui.theme.WebplayFocusBorderColor
+import com.clica.webplay.ui.theme.WebplayTextMuted
+import com.clica.webplay.ui.theme.WebplayTextSecondary
 
 enum class WebplayDestination(
     val label: String,
@@ -125,9 +129,9 @@ fun WebplayNavigationRail(
             .background(
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        Color(0xF5080A0F),
-                        Color(0xE60B0E17),
-                        if (hasRailFocus) Color(0xCC0B0E17) else Color(0x990B0E17)
+                        WebplayBgDeep.copy(alpha = 0.96f),
+                        WebplayBgSurface.copy(alpha = 0.92f),
+                        if (hasRailFocus) WebplayBgSurface.copy(alpha = 0.82f) else WebplayBgSurface.copy(alpha = 0.62f)
                     )
                 )
             )
@@ -231,7 +235,7 @@ private fun WebplayRailItem(
 
     val contentColor = when {
         itemFocused || isSelected -> Color.White
-        else -> Color(0xFF9BA4B5)
+        else -> WebplayTextSecondary
     }
 
     Row(
@@ -334,7 +338,7 @@ fun WebplayBottomBar(
 
     NavigationBar(
         modifier = modifier,
-        containerColor = Color(0xF20A0D14),
+        containerColor = WebplayBgDeep.copy(alpha = 0.96f),
         tonalElevation = 8.dp
     ) {
         mobileDestinations.forEach { destination ->
@@ -360,8 +364,8 @@ fun WebplayBottomBar(
                     selectedIconColor = Color.White,
                     selectedTextColor = Color.White,
                     indicatorColor = WebplayAccentRed.copy(alpha = 0.28f),
-                    unselectedIconColor = Color(0xFF8C96A8),
-                    unselectedTextColor = Color(0xFF8C96A8)
+                    unselectedIconColor = WebplayTextMuted,
+                    unselectedTextColor = WebplayTextMuted
                 )
             )
         }

@@ -43,6 +43,7 @@ import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.EpgSyncUiState
+import com.clica.webplay.ui.theme.*
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -51,14 +52,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-private val EpgBgDeep = Color(0xFF08080A)
-private val EpgBgSurface = Color(0xFF141418)
-private val EpgBgElevated = Color(0xFF1E1E24)
-private val EpgAccentRed = Color(0xFFE50914)
-private val EpgTextSecondary = Color(0xFFB3B3BC)
-private val EpgBorder = Color(0xFF2A2A34)
-private val EpgOnline = Color(0xFF22C55E)
-private val EpgOffline = Color(0xFFEF4444)
+private val EpgBgDeep = WebplayBgDeep
+private val EpgBgSurface = WebplayBgSurface
+private val EpgBgElevated = WebplayBgElevated
+private val EpgAccentRed = WebplayAccentRed
+private val EpgTextSecondary = WebplayTextSecondary
+private val EpgBorder = WebplayBorderSubtle
+private val EpgOnline = WebplayStatusOnline
+private val EpgOffline = WebplayStatusOffline
 
 @Composable
 private fun EpgFocusActionButton(
@@ -963,7 +964,7 @@ fun EpgSettingsSection(
                         }
                         val statusColor = when (src.lastStatus) {
                             "OK" -> EpgOnline
-                            "SYNCING" -> Color(0xFFF59E0B)
+                            "SYNCING" -> WebplayStatusWarning
                             "ERROR" -> EpgOffline
                             else -> EpgTextSecondary
                         }

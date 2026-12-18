@@ -23,12 +23,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clica.webplay.data.local.ParentalControlState
+import com.clica.webplay.ui.theme.*
 
-private val PcBgGraphite = Color(0xFF141418)
-private val PcBgGraphiteLight = Color(0xFF1F1F26)
-private val PcAccentRed = Color(0xFFE50914)
-private val PcTextSecondary = Color(0xFFA0A0AB)
-private val PcBorderSubtle = Color(0xFF2A2A34)
+private val PcBgGraphite = WebplayBgSurface
+private val PcBgGraphiteLight = WebplayBgElevated
+private val PcAccentRed = WebplayAccentRed
+private val PcTextSecondary = WebplayTextSecondary
+private val PcBorderSubtle = WebplayBorderSubtle
 
 @Composable
 fun ParentalControlSettingsSection(
@@ -108,7 +109,7 @@ fun ParentalControlSettingsSection(
             }
 
             if (!statusFeedback.isNullOrBlank()) {
-                Text(text = statusFeedback!!, color = Color(0xFF00E676), fontSize = 12.sp)
+                Text(text = statusFeedback!!, color = WebplayStatusOnline, fontSize = 12.sp)
             }
 
             if (!parentalState.hasPin) {
@@ -214,7 +215,7 @@ fun ParentalControlSettingsSection(
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true
                     )
-                    error?.let { Text(it, color = Color(0xFFFF5252), fontSize = 12.sp) }
+                    error?.let { Text(it, color = WebplayStatusOffline, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
@@ -309,7 +310,7 @@ fun ParentalControlSettingsSection(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true
                     )
-                    error?.let { Text(it, color = Color(0xFFFF5252), fontSize = 12.sp) }
+                    error?.let { Text(it, color = WebplayStatusOffline, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
@@ -373,7 +374,7 @@ fun ParentalControlSettingsSection(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true
                     )
-                    error?.let { Text(it, color = Color(0xFFFF5252), fontSize = 12.sp) }
+                    error?.let { Text(it, color = WebplayStatusOffline, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
@@ -443,7 +444,7 @@ fun PinVerificationDialog(
                 }
 
                 errorMsg?.let {
-                    Text(it, color = Color(0xFFFF5252), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(it, color = WebplayStatusOffline, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
 
                 val rows = listOf(

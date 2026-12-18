@@ -39,7 +39,10 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.clica.webplay.domain.usecase.ContinueWatchingCardModel
 import com.clica.webplay.ui.theme.WebplayAccentRed
+import com.clica.webplay.ui.theme.WebplayBgDeep
+import com.clica.webplay.ui.theme.WebplayBgSurface
 import com.clica.webplay.ui.theme.WebplayFocusBorderColor
+import com.clica.webplay.ui.theme.WebplayTextSecondary
 import com.clica.webplay.ui.theme.webplayTvFocusable
 
 @Composable
@@ -100,7 +103,7 @@ private fun ContinueWatchingCard16x9(
         modifier = modifier
             .aspectRatio(16f / 9f)
             .clip(shape)
-            .background(Color(0xFF151B28))
+            .background(WebplayBgSurface)
             .webplayTvFocusable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -157,8 +160,8 @@ private fun ContinueWatchingCard16x9(
                 .background(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.42f to Color(0x4007090E),
-                        1.0f to Color(0xF207090E)
+                        0.42f to WebplayBgDeep.copy(alpha = 0.25f),
+                        1.0f to WebplayBgDeep.copy(alpha = 0.95f)
                     )
                 )
         )
@@ -199,8 +202,8 @@ private fun ContinueWatchingCard16x9(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = card.subtitle,
-                    color = if (card.isNextEpisodeSuggestion) WebplayFocusBorderColor else Color(0xFFB5C0D0),
-                    fontSize = 11.sp,
+                    color = if (card.isNextEpisodeSuggestion) WebplayAccentRed else WebplayTextSecondary,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

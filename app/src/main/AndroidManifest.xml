@@ -34,10 +34,10 @@
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/logo_clica"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
-        android:roundIcon="@drawable/logo_clica"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.WEBPLAY"
         android:usesCleartextTraffic="true">
@@ -50,7 +50,7 @@
             android:resizeableActivity="true"
             android:screenOrientation="unspecified"
             android:supportsPictureInPicture="true"
-            android:theme="@style/Theme.WEBPLAY">
+            android:theme="@style/Theme.WEBPLAY.Splash">
 
             <!-- Launcher padrão (Smartphones, Tablets e TV Boxes AOSP) -->
             <intent-filter>

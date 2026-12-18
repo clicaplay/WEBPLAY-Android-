@@ -27,17 +27,18 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.clica.webplay.ui.theme.*
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 
-private val AuthBgDeep = Color(0xFF08080A)
-private val AuthBgSurface = Color(0xFF141418)
-private val AuthBgElevated = Color(0xFF1E1E24)
-private val AuthAccentRed = Color(0xFFE50914)
-private val AuthTextSecondary = Color(0xFFB3B3BC)
-private val AuthBorder = Color(0xFF2A2A34)
-private val AuthSuccess = Color(0xFF22C55E)
-private val AuthDanger = Color(0xFFEF4444)
+private val AuthBgDeep = WebplayBgDeep
+private val AuthBgSurface = WebplayBgSurface
+private val AuthBgElevated = WebplayBgElevated
+private val AuthAccentRed = WebplayAccentRed
+private val AuthTextSecondary = WebplayTextSecondary
+private val AuthBorder = WebplayBorderSubtle
+private val AuthSuccess = WebplayStatusOnline
+private val AuthDanger = WebplayStatusOffline
 
 private enum class AuthTab { LOGIN, ACTIVATION }
 
@@ -81,7 +82,7 @@ fun WebplayAuthScreen(viewModel: WebplayMainViewModel) {
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF1C090C), AuthBgDeep, AuthBgDeep)
+                    listOf(WebplayAccentGlow, AuthBgDeep, AuthBgDeep)
                 )
             )
             .verticalScroll(rememberScrollState())
@@ -147,7 +148,7 @@ fun WebplayAuthScreen(viewModel: WebplayMainViewModel) {
                     ) {
                         Text(
                             text = sessionState.sessionRevokedMessage!!,
-                            color = Color(0xFFFECACA),
+                            color = WebplayErrorSoft,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(12.dp)
                         )

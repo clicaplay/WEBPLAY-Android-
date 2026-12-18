@@ -101,6 +101,7 @@ import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.theme.*
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -108,23 +109,23 @@ import kotlinx.coroutines.launch
 
 
 
-internal val BgDeepBlack = Color(0xFF08080A)
+internal val BgDeepBlack = WebplayBgDeep
 
-internal val BgGraphite = Color(0xFF141418)
+internal val BgGraphite = WebplayBgSurface
 
-internal val BgGraphiteLight = Color(0xFF1E1E24)
+internal val BgGraphiteLight = WebplayBgElevated
 
-internal val AccentRed = Color(0xFFE50914)
+internal val AccentRed = WebplayAccentRed
 
-internal val TextSecondary = Color(0xFFB3B3BC)
+internal val TextSecondary = WebplayTextSecondary
 
-internal val BorderSubtle = Color(0xFF2A2A34)
+internal val BorderSubtle = WebplayBorderSubtle
 
-internal val StatusOnline = Color(0xFF22C55E)
+internal val StatusOnline = WebplayStatusOnline
 
-internal val StatusOffline = Color(0xFFEF4444)
+internal val StatusOffline = WebplayStatusOffline
 
-internal val RatingGold = Color(0xFFF5C518)
+internal val RatingGold = WebplayRatingGold
 
 internal fun formatImdbRating(rating: Double): String? {
     if (!rating.isFinite() || rating <= 0.0) return null
@@ -662,7 +663,7 @@ internal fun LeftCategorySidebar(
                         selected = isFavoritesSelected,
                         onClick = onSelectFavorites,
                         leadingIcon = Icons.Default.Star,
-                        leadingIconTint = Color(0xFFFFC107)
+                        leadingIconTint = RatingGold
                     )
                 }
             }

@@ -36,8 +36,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-val WebplayFocusBorderColor = Color(0xFF00E5FF)
-val WebplayAccentRed = Color(0xFFE50914)
 
 /**
  * Modificador padronizado de foco D-Pad para Android TV / TV Box e toque para Mobile.
@@ -112,8 +110,8 @@ fun Modifier.webplayTvFocusable(
         .shadow(
             elevation = if (isFocused) 14.dp else 2.dp,
             shape = shape,
-            ambientColor = if (isFocused) focusedBorderColor else Color.Black,
-            spotColor = if (isFocused) focusedBorderColor else Color.Black
+            ambientColor = if (isFocused) WebplayAccentRed else Color.Black,
+            spotColor = if (isFocused) WebplayAccentRed else Color.Black
         )
         .border(
             width = if (isFocused) borderWidth else 1.dp,
