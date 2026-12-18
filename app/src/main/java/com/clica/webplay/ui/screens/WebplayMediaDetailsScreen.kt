@@ -948,7 +948,7 @@ internal fun MediaDetailsScreen(
                                     if (match != null) {
                                         onOpenSimilarItem(match)
                                     } else {
-                                        unavailableSimilarNotice = ""${sim.title}" não está disponível nos seus servidores ativos."
+                                        unavailableSimilarNotice = "\"${sim.title}\" não está disponível nos seus servidores ativos."
                                     }
                                 }
                             )
