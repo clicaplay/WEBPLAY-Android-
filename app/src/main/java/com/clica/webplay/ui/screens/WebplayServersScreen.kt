@@ -678,6 +678,7 @@ internal fun ServersManagementScreen(
         }
 
         item(key = "startup_and_locked_channels_card") {
+            val context = LocalContext.current
             val uiPrefs = remember(context) {
                 context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
             }
