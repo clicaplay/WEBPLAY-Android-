@@ -35,6 +35,9 @@ class WebplayApplication : Application() {
             epgDao = epgDatabase.epgDao(),
             activeLiveChannelNamesProvider = { srvId ->
                 database.mediaDao().getActiveLiveChannelNames(srvId)
+            },
+            serverLookupProvider = { srvId ->
+                database.serverDao().getActiveServersSync().firstOrNull { it.id == srvId }
             }
         )
     }
