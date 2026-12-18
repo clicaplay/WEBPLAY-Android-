@@ -163,6 +163,7 @@ internal fun ServersManagementScreen(
     onClearEpgTest: () -> Unit,
     onAddAutoServerEpg: (ServerEntity) -> Unit,
     onSelectEpgFrequency: (EpgSyncFrequency) -> Unit,
+    onClearAllLockedChannels: () -> Unit = {},
     onSelectSyncFrequency: (SyncFrequency) -> Unit,
     onToggleSyncWifiOnly: (Boolean) -> Unit,
     onTriggerManualSync: () -> Unit,
@@ -685,7 +686,6 @@ internal fun ServersManagementScreen(
             var autoPlayLastChannel by remember {
                 mutableStateOf(uiPrefs.getBoolean("auto_play_last_on_launch", false))
             }
-            val parentalState by viewModel.parentalState.collectAsState()
             val lockedCount = parentalState.lockedChannelKeys.size
 
             Surface(
@@ -763,7 +763,7 @@ internal fun ServersManagementScreen(
                             Spacer(Modifier.width(10.dp))
                             WebplayFocusOutlinedButton(
                                 text = "Desbloquear todos",
-                                onClick = { viewModel.clearAllLockedChannels() }
+                                onClick = onClearAllLockedChannels
                             )
                         }
                     }
