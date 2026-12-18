@@ -43,7 +43,8 @@ data class EpgSyncUiState(
 class EpgRepository(
     private val epgDao: EpgDao,
     private val xmltvService: XmltvEpgService = XmltvEpgService(),
-    private val activeLiveChannelNamesProvider: (suspend (Long?) -> List<String>)? = null
+    private val activeLiveChannelNamesProvider: (suspend (Long?) -> List<String>)? = null,
+    private val serverLookupProvider: (suspend (Long) -> ServerEntity?)? = null
 ) {
     val sourcesFlow: Flow<List<EpgSourceEntity>> = epgDao.observeAllSources()
 
@@ -189,7 +190,7 @@ class EpgRepository(
 
         return@withContext try {
             val incrementalFilter = buildActiveChannelFilter(source.serverId)
-            val summary = xmltvService.streamParseXmltv(
+            var summary = xmltvService.streamParseXmltv(
                 sourceId = sourceId,
                 rawUrl = source.url,
                 syncRunId = syncRunId,
@@ -205,6 +206,55 @@ class EpgRepository(
                     )
                 }
             )
+
+            // Fallback automático: se o filtro incremental descartou tudo apesar do XMLTV ter dados, reprocessa sem filtro
+            if (summary.channelsCount == 0 && summary.programsCount == 0 &&
+                incrementalFilter != null &&
+                (summary.rawChannelsSeen > 0 || summary.rawProgramsSeen > 0)
+            ) {
+                runCatching {
+                    epgDao.deleteFailedPrograms(sourceId, syncRunId)
+                    epgDao.deleteFailedChannelMeta(sourceId, syncRunId)
+                }
+                _epgSyncState.value = EpgSyncUiState(
+                    isSyncing = true,
+                    activeSourceName = source.name,
+                    stageMessage = "EPG ${source.name}: reprocessando grade completa...",
+                    lastError = null
+                )
+                summary = xmltvService.streamParseXmltv(
+                    sourceId = sourceId,
+                    rawUrl = source.url,
+                    syncRunId = syncRunId,
+                    activeChannelFilter = null,
+                    onChannelBatch = { batch -> epgDao.upsertChannelMeta(batch) },
+                    onProgramBatch = { batch -> epgDao.insertPrograms(batch) },
+                    onProgress = { ch, pr ->
+                        _epgSyncState.value = EpgSyncUiState(
+                            isSyncing = true,
+                            activeSourceName = source.name,
+                            stageMessage = "EPG ${source.name}: $ch canais • $pr programas...",
+                            lastError = null
+                        )
+                    }
+                )
+            }
+
+            if (summary.channelsCount == 0 && summary.programsCount == 0) {
+                val diagnosticMsg = when {
+                    !summary.foundTvRoot ->
+                        "A resposta do servidor não contém uma tag <tv> XMLTV válida."
+                    summary.rawChannelsSeen == 0 && summary.rawProgramsSeen == 0 ->
+                        "O servidor retornou XMLTV vazio (<tv> sem canais nem programas). O EPG rápido por canal será usado automaticamente."
+                    summary.rawProgramsSeen > 0 && summary.filteredOutByWindow > 0 ->
+                        "XMLTV retornou ${summary.rawChannelsSeen} canais e ${summary.rawProgramsSeen} programas, mas todos fora da data/hora atual do aparelho."
+                    summary.rawProgramsSeen > 0 && summary.invalidTimestampPrograms > 0 ->
+                        "XMLTV retornou ${summary.rawProgramsSeen} programas com formato de data/hora incompatível."
+                    else ->
+                        "XMLTV lido (${summary.rawChannelsSeen} canais / ${summary.rawProgramsSeen} programas), mas nenhum programa válido pôde ser importado."
+                }
+                throw IllegalStateException(diagnosticMsg)
+            }
 
             // Validação concluída: remove apenas os registros antigos desta fonte e expirados
             epgDao.deleteOldPrograms(sourceId, syncRunId)
@@ -364,13 +414,21 @@ class EpgRepository(
                 }
             }
 
-            val mapping = resolveChannelMapping(channel) ?: run {
-                val empty = ChannelEpgNowNext(hasProgram = false)
-                nowNextCache[channel.compositeId] = (nowMs + 60_000L) to empty
-                return@withContext empty
+            val mapping = resolveChannelMapping(channel)
+            var programs = if (mapping != null) {
+                epgDao.getNowAndNextPrograms(mapping.first, mapping.second, nowMs)
+            } else {
+                emptyList()
             }
 
-            val programs = epgDao.getNowAndNextPrograms(mapping.first, mapping.second, nowMs)
+            // Fallback sob demanda via Xtream get_short_epg quando o XMLTV não possui grade para este canal
+            if (programs.isEmpty() && channel.type == MediaType.LIVE_CHANNEL && serverLookupProvider != null) {
+                val server = runCatching { serverLookupProvider.invoke(channel.serverId) }.getOrNull()
+                if (server != null && server.username.isNotBlank() && server.password.isNotBlank()) {
+                    programs = xmltvService.fetchXtreamShortEpg(server, channel.remoteStreamId, limit = 4)
+                }
+            }
+
             val current = programs.firstOrNull { it.startTimeMs <= nowMs && it.endTimeMs > nowMs }
             val next = if (current != null) {
                 programs.firstOrNull { it.startTimeMs >= current.endTimeMs }
@@ -383,7 +441,8 @@ class EpgRepository(
                 next = next,
                 hasProgram = current != null || next != null
             )
-            val expireAt = minOf(nowMs + 60_000L, current?.endTimeMs ?: (nowMs + 60_000L))
+            val cacheTtlMs = if (result.hasProgram) 180_000L else 300_000L
+            val expireAt = minOf(nowMs + cacheTtlMs, current?.endTimeMs ?: (nowMs + cacheTtlMs))
             nowNextCache[channel.compositeId] = expireAt to result
             result
         }
@@ -424,18 +483,8 @@ class EpgRepository(
 
     companion object {
         fun buildXtreamEpgUrl(server: ServerEntity): String? {
-            var rawHost = server.hostUrl.trim()
-            if (rawHost.isBlank() || server.username.isBlank() || server.password.isBlank()) return null
-            val apiIdx = rawHost.indexOf("/player_api.php", ignoreCase = true)
-            if (apiIdx != -1) rawHost = rawHost.substring(0, apiIdx)
-            val getIdx = rawHost.indexOf("/get.php", ignoreCase = true)
-            if (getIdx != -1) rawHost = rawHost.substring(0, getIdx)
-            rawHost = rawHost.trimEnd('/')
-            val cleanHost = if (rawHost.startsWith("http://", true) || rawHost.startsWith("https://", true)) {
-                rawHost
-            } else {
-                "http://$rawHost"
-            }
+            if (server.username.isBlank() || server.password.isBlank()) return null
+            val cleanHost = XmltvEpgService.sanitizeBaseHost(server.hostUrl) ?: return null
             val u = URLEncoder.encode(server.username.trim(), "UTF-8")
             val p = URLEncoder.encode(server.password.trim(), "UTF-8")
             return "$cleanHost/xmltv.php?username=$u&password=$p"
