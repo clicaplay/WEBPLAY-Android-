@@ -331,6 +331,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
             val seriesCache by viewModel.seriesInfoCache.collectAsState()
             val vodCache by viewModel.vodInfoCache.collectAsState()
             val favoriteKeys by viewModel.favoriteKeys.collectAsState()
+            val heroLogos by viewModel.heroClearLogos.collectAsState()
+            val tmdbDetailsCache by viewModel.tmdbDetailsCache.collectAsState()
             val isFav = viewModel.contentGroupKey(item) in favoriteKeys
             MediaDetailsScreen(
                 mediaItem = item,
@@ -363,7 +365,12 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                         }
                     }
                 },
-                onBack = { selectedItem = null }
+                onBack = { selectedItem = null },
+                heroClearLogoUrl = heroLogos[item.compositeId],
+                tmdbDetailsState = tmdbDetailsCache[item.compositeId],
+                onLoadTmdbDetails = { viewModel.loadTmdbExtraDetails(item) },
+                onToggleWatched = { srvId, watched -> viewModel.toggleWatched(item, srvId, watched) },
+                onOpenSimilarItem = { similarMatch -> handleItemClick(similarMatch) }
             )
         }
         else -> {

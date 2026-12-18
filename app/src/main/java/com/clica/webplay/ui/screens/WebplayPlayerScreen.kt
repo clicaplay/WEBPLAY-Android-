@@ -42,6 +42,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +58,12 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -65,7 +73,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,9 +118,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.clica.webplay.WebplayPipController
 import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.ContentSourceUiModel
 import com.clica.webplay.data.local.MediaItemEntity
@@ -271,6 +287,31 @@ internal fun WebplayPlayerScreen(
     }
     var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
     var selectedAudioLabel by remember { mutableStateOf("Padrão") }
+    var subtitleTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
+    var selectedSubtitleLabel by remember { mutableStateOf("Desativada") }
+
+    val playerPrefs = remember(context) {
+        context.getSharedPreferences("webplay_player_prefs", Context.MODE_PRIVATE)
+    }
+    var selectedResizeMode by remember {
+        mutableIntStateOf(
+            playerPrefs.getInt("resize_mode", AspectRatioFrameLayout.RESIZE_MODE_FIT)
+        )
+    }
+    var preferSoftwareDecoder by remember {
+        mutableStateOf(
+            playerPrefs.getBoolean("prefer_software_decoder", false)
+        )
+    }
+    var playbackSpeed by remember(mediaItem.compositeId, isLiveChannel) {
+        mutableFloatStateOf(1.0f)
+    }
+    var showOptionsSheet by remember { mutableStateOf(false) }
+
+    val isInPipMode by WebplayPipController.isInPipMode.collectAsState()
+    val canEnterPip = remember(context) {
+        WebplayPipController.supportsPip(context) && !WebplayPipController.isTvDevice(context)
+    }
 
     LaunchedEffect(initialSource.compositeId, initialSource.streamUrl) {
         currentSource = initialSource
@@ -320,12 +361,14 @@ internal fun WebplayPlayerScreen(
 
     DisposableEffect(Unit) {
         viewModel.setPlaybackActive(true)
+        WebplayPipController.setPlaybackEligible(true)
         onDispose {
+            WebplayPipController.setPlaybackEligible(false)
             viewModel.setPlaybackActive(false)
         }
     }
 
-    val exoPlayer = remember(isLiveChannel) {
+    val exoPlayer = remember(isLiveChannel, preferSoftwareDecoder) {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("IPTVSmartersPro")
             .setAllowCrossProtocolRedirects(true)
@@ -348,7 +391,28 @@ internal fun WebplayPlayerScreen(
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context).apply {
+            setEnableDecoderFallback(true)
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            if (preferSoftwareDecoder) {
+                setMediaCodecSelector(
+                    MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
+                        val base = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                            mimeType,
+                            requiresSecure,
+                            requiresTunneling
+                        )
+                        base.sortedBy { info ->
+                            val isSw = info.softwareOnly ||
+                                info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                                info.name.startsWith("c2.android.", ignoreCase = true)
+                            if (isSw) 0 else 1
+                        }
+                    }
+                )
+            }
+        }
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -356,6 +420,11 @@ internal fun WebplayPlayerScreen(
             .apply {
                 playWhenReady = true
             }
+    }
+
+    LaunchedEffect(exoPlayer, playbackSpeed, isLiveChannel) {
+        val targetSpeed = if (isLiveChannel) 1.0f else playbackSpeed
+        runCatching { exoPlayer.setPlaybackSpeed(targetSpeed) }
     }
 
     DisposableEffect(exoPlayer) {
@@ -430,9 +499,19 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    // Auto-ocultar controles após inatividade (exceto quando estiver ajustando a linha do tempo)
-    LaunchedEffect(showControls, isPlaying, isScrubbingTimeline, showQualitySheet, showAudioSheet, showEpgOverlay) {
-        if (showControls && isPlaying && !isScrubbingTimeline && !showQualitySheet && !showAudioSheet && !showEpgOverlay) {
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showControls = false
+            showQualitySheet = false
+            showAudioSheet = false
+            showOptionsSheet = false
+            showEpgOverlay = false
+        }
+    }
+
+    // Auto-ocultar controles após inatividade (exceto quando estiver ajustando a linha do tempo ou em modais)
+    LaunchedEffect(showControls, isPlaying, isScrubbingTimeline, showQualitySheet, showAudioSheet, showOptionsSheet, showEpgOverlay) {
+        if (showControls && isPlaying && !isScrubbingTimeline && !showQualitySheet && !showAudioSheet && !showOptionsSheet && !showEpgOverlay) {
             delay(5_500L)
             showControls = false
         }
@@ -441,6 +520,7 @@ internal fun WebplayPlayerScreen(
     BackHandler(enabled = true) {
         when {
             showEpgOverlay -> showEpgOverlay = false
+            showOptionsSheet -> showOptionsSheet = false
             showQualitySheet -> showQualitySheet = false
             showAudioSheet -> showAudioSheet = false
             isScrubbingTimeline -> {
@@ -616,7 +696,7 @@ internal fun WebplayPlayerScreen(
         }
     }
 
-    LaunchedEffect(currentSource.streamUrl, reloadTrigger) {
+    LaunchedEffect(exoPlayer, currentSource.streamUrl, reloadTrigger) {
         val url = currentSource.streamUrl.trim()
         if (url.isNotEmpty()) {
             isBuffering = true
@@ -706,20 +786,34 @@ internal fun WebplayPlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                val extracted = mutableListOf<Pair<String, TrackSelectionOverride>>()
+                val extractedAudio = mutableListOf<Pair<String, TrackSelectionOverride>>()
+                val extractedSubtitles = mutableListOf<Pair<String, TrackSelectionOverride>>()
                 tracks.groups.forEachIndexed { idx, group ->
-                    if (group.type == C.TRACK_TYPE_AUDIO) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.getDefault())
-                            val label = fmt.label?.takeIf { it.isNotBlank() }
-                                ?: lang
-                                ?: "Áudio ${idx + 1}.${i + 1}"
-                            extracted.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                    when (group.type) {
+                        C.TRACK_TYPE_AUDIO -> {
+                            for (i in 0 until group.length) {
+                                val fmt = group.getTrackFormat(i)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.getDefault())
+                                val label = fmt.label?.takeIf { it.isNotBlank() }
+                                    ?: lang
+                                    ?: "Áudio ${idx + 1}.${i + 1}"
+                                extractedAudio.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                            }
+                        }
+                        C.TRACK_TYPE_TEXT -> {
+                            for (i in 0 until group.length) {
+                                val fmt = group.getTrackFormat(i)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.getDefault())
+                                val label = fmt.label?.takeIf { it.isNotBlank() }
+                                    ?: lang
+                                    ?: "Legenda ${extractedSubtitles.size + 1}"
+                                extractedSubtitles.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                            }
                         }
                     }
                 }
-                audioTracks = extracted
+                audioTracks = extractedAudio
+                subtitleTracks = extractedSubtitles
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -829,15 +923,30 @@ internal fun WebplayPlayerScreen(
                     player = exoPlayer
                     useController = false
                     keepScreenOn = true
+                    resizeMode = selectedResizeMode
+                    subtitleView?.apply {
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                        setFractionalTextSize(0.056f)
+                    }
                 }
             },
             update = { pv ->
                 if (pv.player !== exoPlayer) pv.player = exoPlayer
+                if (pv.resizeMode != selectedResizeMode) pv.resizeMode = selectedResizeMode
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        if (isBuffering) {
+        if (isBuffering && !isInPipMode) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -855,7 +964,7 @@ internal fun WebplayPlayerScreen(
             }
         }
 
-        if (statusNotice != null) {
+        if (statusNotice != null && !isInPipMode) {
             Surface(
                 color = BgGraphite.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(8.dp),
@@ -889,7 +998,7 @@ internal fun WebplayPlayerScreen(
             }
         }
 
-        if (showNextEpisodeBanner && nextEpisodeLabel != null && onPlayNextEpisode != null) {
+        if (!isInPipMode && showNextEpisodeBanner && nextEpisodeLabel != null && onPlayNextEpisode != null) {
             Surface(
                 color = BgGraphite.copy(alpha = 0.95f),
                 shape = RoundedCornerShape(10.dp),
@@ -934,7 +1043,7 @@ internal fun WebplayPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = showControls || isScrubbingTimeline,
+            visible = !isInPipMode && (showControls || isScrubbingTimeline),
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(160)),
             modifier = Modifier.fillMaxSize()
@@ -974,17 +1083,22 @@ internal fun WebplayPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val qualLabel = currentSource.qualityLabel.ifBlank { currentSource.serverName }
+                            val decoderTag = if (preferSoftwareDecoder) "SW" else "HW"
+                            val speedTag = if (!isLiveChannel && playbackSpeed != 1.0f) " • ${playbackSpeed}x" else ""
                             Text(
-                                text = "${currentSource.serverName} • $qualLabel",
+                                text = "${currentSource.serverName} • $qualLabel • $decoderTag$speedTag",
                                 color = TextSecondary,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if (isLiveChannel) {
                             WebplayFocusOutlinedButton(
                                 text = "Guia TV",
@@ -999,11 +1113,23 @@ internal fun WebplayPlayerScreen(
                                 onClick = { showQualitySheet = !showQualitySheet }
                             )
                         }
-                        if (audioTracks.isNotEmpty()) {
+                        if (audioTracks.size > 1) {
                             WebplayFocusOutlinedButton(
                                 text = "Áudio",
                                 icon = Icons.Default.VolumeUp,
                                 onClick = { showAudioSheet = !showAudioSheet }
+                            )
+                        }
+                        WebplayFocusOutlinedButton(
+                            text = "Opções",
+                            icon = Icons.Default.Tune,
+                            onClick = { showOptionsSheet = !showOptionsSheet }
+                        )
+                        if (canEnterPip) {
+                            WebplayFocusIconButton(
+                                icon = Icons.Default.PictureInPictureAlt,
+                                contentDescription = "Picture-in-Picture",
+                                onClick = { WebplayPipController.requestEnterPip(activity) }
                             )
                         }
                         WebplayFocusIconButton(
@@ -1694,6 +1820,244 @@ internal fun WebplayPlayerScreen(
             }
         }
 
+        if (showOptionsSheet && !isInPipMode) {
+            val aspectOptions = listOf(
+                AspectRatioFrameLayout.RESIZE_MODE_FIT to "Ajustar",
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Zoom",
+                AspectRatioFrameLayout.RESIZE_MODE_FILL to "Esticar"
+            )
+            val speedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+            val firstOptFocusRequester = remember { FocusRequester() }
+
+            LaunchedEffect(showOptionsSheet) {
+                delay(80L)
+                runCatching { firstOptFocusRequester.requestFocus() }
+            }
+
+            Dialog(
+                onDismissRequest = { showOptionsSheet = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures(onTap = { showOptionsSheet = false }) }
+                        .padding(end = 24.dp, top = 56.dp, bottom = 24.dp),
+                    contentAlignment = Alignment.TopEnd
+                ) {
+                    Surface(
+                        color = BgGraphite.copy(alpha = 0.97f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, BorderSubtle),
+                        shadowElevation = 16.dp,
+                        modifier = Modifier
+                            .widthIn(min = 290.dp, max = 380.dp)
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = AccentRed,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "Opções de Reprodução",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+
+                            // 1. Proporção de tela
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.AspectRatio, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                                Text("Proporção de tela", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                aspectOptions.forEachIndexed { idx, (mode, label) ->
+                                    PlayerOptionPill(
+                                        label = label,
+                                        selected = selectedResizeMode == mode,
+                                        onClick = {
+                                            selectedResizeMode = mode
+                                            playerPrefs.edit().putInt("resize_mode", mode).apply()
+                                            statusNotice = "Proporção: $label"
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(if (idx == 0) Modifier.focusRequester(firstOptFocusRequester) else Modifier)
+                                    )
+                                }
+                            }
+
+                            // 2. Legendas (C.TRACK_TYPE_TEXT)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.ClosedCaption, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                                Text("Legendas", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PlayerOptionPill(
+                                    label = "Desativada",
+                                    selected = selectedSubtitleLabel == "Desativada",
+                                    onClick = {
+                                        selectedSubtitleLabel = "Desativada"
+                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                            .buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                            .build()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (subtitleTracks.isEmpty()) {
+                                    Text(
+                                        text = "Nenhuma faixa de legenda detectada neste vídeo.",
+                                        color = TextSecondary.copy(alpha = 0.78f),
+                                        fontSize = 11.sp
+                                    )
+                                } else {
+                                    subtitleTracks.forEach { (subLabel, subOverride) ->
+                                        PlayerOptionPill(
+                                            label = subLabel,
+                                            selected = selectedSubtitleLabel == subLabel,
+                                            onClick = {
+                                                selectedSubtitleLabel = subLabel
+                                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(subOverride)
+                                                    .build()
+                                                statusNotice = "Legenda: $subLabel"
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3. Velocidade de reprodução (apenas VOD)
+                            if (!isLiveChannel) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Speed, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                                    Text("Velocidade", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    speedOptions.forEach { spd ->
+                                        val spdLabel = if (spd == 1.0f) "1x" else "${spd}x"
+                                        PlayerOptionPill(
+                                            label = spdLabel,
+                                            selected = playbackSpeed == spd,
+                                            onClick = {
+                                                playbackSpeed = spd
+                                                statusNotice = "Velocidade: $spdLabel"
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 4. Decodificador de vídeo (Hardware vs Software)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Memory, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                                Text("Decodificador de vídeo", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                PlayerOptionPill(
+                                    label = "Hardware",
+                                    selected = !preferSoftwareDecoder,
+                                    onClick = {
+                                        if (preferSoftwareDecoder) {
+                                            val curPos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+                                            if (!isLiveChannel && curPos > 0L) lastPositionMs = curPos
+                                            preferSoftwareDecoder = false
+                                            playerPrefs.edit().putBoolean("prefer_software_decoder", false).apply()
+                                            statusNotice = "Decodificador: Hardware (Padrão)"
+                                            showOptionsSheet = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                PlayerOptionPill(
+                                    label = "Software",
+                                    selected = preferSoftwareDecoder,
+                                    onClick = {
+                                        if (!preferSoftwareDecoder) {
+                                            val curPos = exoPlayer.currentPosition.coerceAtLeast(lastPositionMs)
+                                            if (!isLiveChannel && curPos > 0L) lastPositionMs = curPos
+                                            preferSoftwareDecoder = true
+                                            playerPrefs.edit().putBoolean("prefer_software_decoder", true).apply()
+                                            statusNotice = "Decodificador: Software (Compatibilidade)"
+                                            showOptionsSheet = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            // Atalho rápido para seleção de áudio se disponível
+                            if (audioTracks.isNotEmpty()) {
+                                PlayerOptionPill(
+                                    label = "Faixa de áudio: $selectedAudioLabel",
+                                    selected = false,
+                                    onClick = {
+                                        showOptionsSheet = false
+                                        showAudioSheet = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+
+                            PlayerOptionPill(
+                                label = "Fechar",
+                                selected = false,
+                                onClick = { showOptionsSheet = false },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (showEpgOverlay && isLiveChannel) {
             EpgGuideScreen(
                 viewModel = viewModel,
@@ -1706,6 +2070,70 @@ internal fun WebplayPlayerScreen(
                     onSwitchChannel(nextCh)
                 },
                 onBack = { showEpgOverlay = false }
+            )
+        }
+    }
+}
+
+
+@Composable
+private fun PlayerOptionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.04f else 1f,
+        animationSpec = tween(120),
+        label = "playerOptScale"
+    )
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        color = when {
+            isFocused -> AccentRed
+            selected -> AccentRed.copy(alpha = 0.28f)
+            else -> BgGraphiteLight.copy(alpha = 0.82f)
+        },
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.dp else if (selected) 1.4.dp else 1.dp,
+            color = when {
+                isFocused -> Color.White
+                selected -> AccentRed
+                else -> BorderSubtle
+            }
+        ),
+        modifier = modifier
+            .scale(scale)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.Enter || keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.NumPadEnter)
+                ) {
+                    if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                        onClick()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

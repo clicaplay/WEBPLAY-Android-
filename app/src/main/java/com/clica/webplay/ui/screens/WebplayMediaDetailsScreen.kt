@@ -102,12 +102,15 @@ import com.clica.webplay.WebplayRemoteKeyDispatcher
 import com.clica.webplay.data.local.*
 import com.clica.webplay.data.remote.PortugueseTextSanitizer
 import com.clica.webplay.data.remote.SeriesEpisodeItem
+import com.clica.webplay.data.remote.TmdbCastMember
 import com.clica.webplay.data.remote.SyncMediaPhase
 import com.clica.webplay.data.repository.ChannelEpgNowNext
 import com.clica.webplay.data.repository.EpgRepository
 import com.clica.webplay.data.repository.GlobalSyncBannerState
 import com.clica.webplay.data.repository.SyncProgressState
 import com.clica.webplay.ui.viewmodel.CategorySortOrder
+import com.clica.webplay.ui.viewmodel.SimilarTitleUiItem
+import com.clica.webplay.ui.viewmodel.TmdbDetailsUiState
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,9 +130,32 @@ internal fun MediaDetailsScreen(
     onToggleMyList: () -> Unit,
     onRegisterEpisode: (SeriesEpisodeItem) -> Unit = {},
     onPlayFromSource: (ContentSourceUiModel, Long, String?) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    heroClearLogoUrl: String? = null,
+    tmdbDetailsState: TmdbDetailsUiState? = null,
+    onLoadTmdbDetails: () -> Unit = {},
+    onToggleWatched: (Long, Boolean) -> Unit = { _, _ -> },
+    onOpenSimilarItem: (MediaItemEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isTvLayout = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    var clearLogoFailed by remember(mediaItem.compositeId, heroClearLogoUrl, tmdbDetailsState?.clearLogoUrl) {
+        mutableStateOf(false)
+    }
+    var unavailableSimilarNotice by remember(mediaItem.compositeId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(mediaItem.compositeId) {
+        if (mediaItem.type != MediaType.LIVE_CHANNEL) {
+            onLoadTmdbDetails()
+        }
+    }
+
+    LaunchedEffect(unavailableSimilarNotice) {
+        if (unavailableSimilarNotice != null) {
+            delay(3_000L)
+            unavailableSimilarNotice = null
+        }
+    }
     var selectedSource by remember(mediaItem, compatibleSources) {
         mutableStateOf(
             compatibleSources.firstOrNull { it.serverId == mediaItem.serverId }
@@ -262,7 +288,11 @@ internal fun MediaDetailsScreen(
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(270.dp)) {
+            val resolvedClearLogo = tmdbDetailsState?.clearLogoUrl?.takeIf { it.isNotBlank() }
+                ?: heroClearLogoUrl?.takeIf { it.isNotBlank() }
+            val bannerHeight = if (isTvLayout) 360.dp else 270.dp
+
+            Box(modifier = Modifier.fillMaxWidth().height(bannerHeight)) {
                 if (!bannerUrl.isNullOrBlank()) {
                     val perf = remember(context) { DevicePerformanceProfile.get(context) }
                     AsyncImage(
@@ -273,6 +303,7 @@ internal fun MediaDetailsScreen(
                             .build(),
                         contentDescription = mediaItem.title,
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -283,9 +314,21 @@ internal fun MediaDetailsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
+                            Brush.horizontalGradient(
+                                0.0f to BgDeepBlack.copy(alpha = 0.86f),
+                                0.45f to BgDeepBlack.copy(alpha = 0.36f),
+                                1.0f to Color.Transparent
+                            )
+                        )
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
                             Brush.verticalGradient(
-                                0.0f to animatedAmbientColor.copy(alpha = 0.42f),
-                                0.60f to Color.Black.copy(alpha = 0.56f),
+                                0.0f to animatedAmbientColor.copy(alpha = 0.36f),
+                                0.56f to Color.Black.copy(alpha = 0.50f),
                                 1.0f to BgDeepBlack
                             )
                         )
@@ -299,7 +342,7 @@ internal fun MediaDetailsScreen(
                         onClick = onBack,
                         interactionSource = backInteraction,
                         modifier = Modifier
-                            .padding(12.dp)
+                            .padding(if (isTvLayout) 18.dp else 12.dp)
                             .align(Alignment.TopStart)
                             .scale(backScale)
                             .background(
@@ -315,17 +358,47 @@ internal fun MediaDetailsScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            horizontal = if (isTvLayout) 28.dp else 16.dp,
+                            vertical = 14.dp
+                        )
+                        .widthIn(max = if (isTvLayout) 540.dp else 340.dp)
+                ) {
+                    if (!resolvedClearLogo.isNullOrBlank() && !clearLogoFailed) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(resolvedClearLogo)
+                                .crossfade(300)
+                                .build(),
+                            contentDescription = cleanMediaTitle,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            onError = { clearLogoFailed = true },
+                            modifier = Modifier
+                                .height(if (isTvLayout) 96.dp else 72.dp)
+                                .widthIn(max = if (isTvLayout) 360.dp else 250.dp)
+                        )
+                    } else {
+                        Text(
+                            text = cleanMediaTitle,
+                            color = Color.White,
+                            fontSize = if (isTvLayout) 30.sp else 24.sp,
+                            lineHeight = if (isTvLayout) 35.sp else 28.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
         item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(
-                    text = cleanMediaTitle,
-                    color = Color.White,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Black
-                )
+            Column(modifier = Modifier.padding(horizontal = if (isTvLayout) 28.dp else 16.dp)) {
 
                 Spacer(Modifier.height(8.dp))
 
@@ -439,6 +512,51 @@ internal fun MediaDetailsScreen(
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+
+                        if (mediaItem.type == MediaType.MOVIE) {
+                            val isWatched = watchHistory?.isCompleted == true
+                            val watchedInteraction = remember { MutableInteractionSource() }
+                            val isWatchedFocused by watchedInteraction.collectIsFocusedAsState()
+                            val watchedScale by animateFloatAsState(
+                                targetValue = if (isWatchedFocused) 1.04f else 1f,
+                                animationSpec = tween(140),
+                                label = "detWatchedScale"
+                            )
+                            OutlinedButton(
+                                onClick = { onToggleWatched(activeServerId, !isWatched) },
+                                interactionSource = watchedInteraction,
+                                border = BorderStroke(
+                                    width = if (isWatchedFocused) 2.5.dp else 1.dp,
+                                    color = when {
+                                        isWatchedFocused -> Color.White
+                                        isWatched -> StatusOnline.copy(alpha = 0.85f)
+                                        else -> BorderSubtle
+                                    }
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = when {
+                                        isWatchedFocused -> AccentRed.copy(alpha = 0.25f)
+                                        isWatched -> StatusOnline.copy(alpha = 0.16f)
+                                        else -> BgGraphite
+                                    }
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(50.dp).scale(watchedScale)
+                            ) {
+                                Icon(
+                                    imageVector = if (isWatched) Icons.Default.CheckCircle else Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    tint = if (isWatched) StatusOnline else Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isWatched) "Assistido" else "Marcar assistido",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
@@ -757,7 +875,88 @@ internal fun MediaDetailsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                val castMembers = tmdbDetailsState?.cast.orEmpty()
+                if (castMembers.isNotEmpty()) {
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        text = "Elenco",
+                        color = Color.White,
+                        fontSize = if (isTvLayout) 17.sp else 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(castMembers, key = { "cast_${it.id}_${it.name}" }) { member ->
+                            CastMemberCard(member = member, isTvLayout = isTvLayout)
+                        }
+                    }
+                }
+
+                val similarTitles = tmdbDetailsState?.similar.orEmpty()
+                if (similarTitles.isNotEmpty()) {
+                    Spacer(Modifier.height(22.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Títulos Semelhantes",
+                            color = Color.White,
+                            fontSize = if (isTvLayout) 17.sp else 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val inCatalogCount = similarTitles.count { it.catalogMatch != null }
+                        if (inCatalogCount > 0) {
+                            Surface(
+                                color = StatusOnline.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, StatusOnline.copy(alpha = 0.6f))
+                            ) {
+                                Text(
+                                    text = "$inCatalogCount no catálogo",
+                                    color = StatusOnline,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!unavailableSimilarNotice.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = unavailableSimilarNotice!!,
+                            color = RatingGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(similarTitles, key = { "sim_${it.tmdbId}" }) { sim ->
+                            SimilarTitleCard(
+                                item = sim,
+                                isTvLayout = isTvLayout,
+                                onClick = {
+                                    val match = sim.catalogMatch
+                                    if (match != null) {
+                                        onOpenSimilarItem(match)
+                                    } else {
+                                        unavailableSimilarNotice = ""${sim.title}" não está disponível nos seus servidores ativos."
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(26.dp))
             }
         }
     }
@@ -860,6 +1059,195 @@ private fun EpisodeRowCard(
                     color = TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun CastMemberCard(
+    member: TmdbCastMember,
+    isTvLayout: Boolean
+) {
+    val context = LocalContext.current
+    val cardWidth = if (isTvLayout) 104.dp else 88.dp
+    val avatarSize = if (isTvLayout) 74.dp else 64.dp
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(cardWidth)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(avatarSize)
+                .clip(CircleShape)
+                .background(BgGraphiteLight)
+                .border(1.dp, BorderSubtle, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!member.profileUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(member.profileUrl)
+                        .size(185, 185)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = member.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = member.name.firstOrNull()?.uppercase() ?: "?",
+                    color = TextSecondary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = member.name,
+            color = Color.White,
+            fontSize = if (isTvLayout) 12.sp else 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (member.character.isNotBlank()) {
+            Text(
+                text = member.character,
+                color = TextSecondary,
+                fontSize = if (isTvLayout) 11.sp else 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SimilarTitleCard(
+    item: SimilarTitleUiItem,
+    isTvLayout: Boolean,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1f,
+        animationSpec = tween(140),
+        label = "similarCardScale"
+    )
+    val inCatalog = item.catalogMatch != null
+    val cardWidth = if (isTvLayout) 136.dp else 114.dp
+
+    Column(
+        modifier = Modifier
+            .width(cardWidth)
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .background(BgGraphite)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = when {
+                    isFocused -> Color.White
+                    inCatalog -> StatusOnline.copy(alpha = 0.55f)
+                    else -> BorderSubtle
+                },
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .background(BgGraphiteLight)
+        ) {
+            if (!item.posterUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(260, 390)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Movie,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            if (inCatalog) {
+                Surface(
+                    color = StatusOnline.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(5.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = "No catálogo",
+                        color = Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            formatImdbRating(item.rating)?.let { ratingTxt ->
+                ImdbRatingBadge(
+                    ratingText = ratingTxt,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                )
+            }
+        }
+
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = if (isTvLayout) 13.sp else 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val subtitle = buildString {
+                if (!item.year.isNullOrBlank()) append(item.year)
+                if (!inCatalog) {
+                    if (isNotEmpty()) append(" • ")
+                    append("TMDB")
+                }
+            }
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -94,6 +94,9 @@ import com.clica.webplay.domain.usecase.WatchProgressRecord
 import com.clica.webplay.ui.components.ContinueWatchingSection
 import com.clica.webplay.ui.components.HeroBannerItem
 import com.clica.webplay.ui.components.HeroBannerSection
+import com.clica.webplay.ui.components.HeroBannerSkeleton
+import com.clica.webplay.ui.components.PosterGridSkeleton
+import com.clica.webplay.ui.components.PosterRowSkeleton
 import com.clica.webplay.ui.components.WebplayBottomBar
 import com.clica.webplay.ui.components.WebplayDestination
 import com.clica.webplay.ui.components.WebplayNavigationRail
@@ -370,16 +373,7 @@ internal fun StreamingHomeScreen(
                             isTvLayout = isTvOrLargeScreen
                         )
                     } else if (hasAnyActiveServer) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (isTvOrLargeScreen) 380.dp else 300.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(BgGraphite, BgDeepBlack)
-                                    )
-                                )
-                        )
+                        HeroBannerSkeleton(isTvLayout = isTvOrLargeScreen)
                     } else {
                         Box(
                             modifier = Modifier
@@ -597,6 +591,15 @@ internal fun StreamingHomeScreen(
                         horizontalPadding = if (isTvOrLargeScreen) 28.dp else 16.dp,
                         onOpenItem = onOpenItemDetails
                     )
+                }
+            }
+
+            if (safeRecentItems.isEmpty() && safeFeaturedSeries.isEmpty() && servers.any { it.isActive }) {
+                item(key = "skeleton_row_1") {
+                    PosterRowSkeleton(isTvLayout = isTvOrLargeScreen)
+                }
+                item(key = "skeleton_row_2") {
+                    PosterRowSkeleton(isTvLayout = isTvOrLargeScreen)
                 }
             }
 
@@ -1008,7 +1011,12 @@ internal fun CategoryFullGridScreen(
             pageState.items.isEmpty() && !pageState.isLoading
         }
 
-        if (isEmptyResult) {
+        val isInitialGridLoading = (pagedItems != null && isPagingInitialLoading && pagedItems.itemCount == 0) ||
+            (pagedItems == null && pageState.isLoading && pageState.items.isEmpty())
+
+        if (isInitialGridLoading) {
+            PosterGridSkeleton()
+        } else if (isEmptyResult) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Nenhum conteúdo encontrado nesta categoria.", color = TextSecondary)
             }
