@@ -298,7 +298,7 @@ class XmltvEpgService {
                                     val normId = normalizeId(chId)
                                     val normName = normalizeName(finalDisplay)
                                     val cleanedName = normalizeName(
-                                        ContentClassifier.analyzeChannel(finalDisplay).displayName
+                                        ContentClassifier.analyzeLiveChannel(finalDisplay).displayName
                                     )
                                     val isRelevantChannel = !useIncrementalFilter ||
                                         activeChannelFilter!!.matchesChannel(normId, normName, cleanedName, chNumber)
