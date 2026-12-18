@@ -25,7 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -117,18 +117,26 @@ private fun ContinueWatchingCard16x9(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(card.thumbnailUrl)
-                        .crossfade(250)
+                        .size(160, 90)
+                        .crossfade(200)
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(18.dp)
+                        .alpha(0.24f)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(
+                            brush = Brush.horizontalGradient(
+                                0.0f to WebplayBgDeep.copy(alpha = 0.90f),
+                                0.30f to WebplayBgDeep.copy(alpha = 0.42f),
+                                0.70f to WebplayBgDeep.copy(alpha = 0.42f),
+                                1.0f to WebplayBgDeep.copy(alpha = 0.90f)
+                            )
+                        )
                 )
                 AsyncImage(
                     model = ImageRequest.Builder(context)
