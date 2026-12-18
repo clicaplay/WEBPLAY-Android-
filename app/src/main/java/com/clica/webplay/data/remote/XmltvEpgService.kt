@@ -470,8 +470,7 @@ class XmltvEpgService {
         if (!looksLikeBase64) return trimmed
         return try {
             val decoded = String(Base64.decode(trimmed, Base64.DEFAULT), Charsets.UTF_8)
-            val printableRatio = decoded.count { !it.isISOControl() || it == '
-' || it == '' || it == '	' }
+            val printableRatio = decoded.count { !it.isISOControl() || it == '\n' || it == '\r' || it == '\t' }
                 .toFloat() / decoded.length.coerceAtLeast(1).toFloat()
             if (decoded.isNotBlank() && printableRatio >= 0.85f) decoded else trimmed
         } catch (_: Throwable) {
@@ -609,10 +608,10 @@ class XmltvEpgService {
 
     companion object {
         private val XMLTV_REGEX = Regex(
-            "^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(?:\.\d+)?(?:\s*([+-]\d{2}:?\d{2}|[+-]\d{2}|Z|UTC|GMT))?$"
+            "^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})?(?:\\.\\d+)?(?:\\s*([+-]\\d{2}:?\\d{2}|[+-]\\d{2}|Z|UTC|GMT))?$"
         )
         private val ISO_REGEX = Regex(
-            "^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*([+-]\d{2}:?\d{2}|[+-]\d{2}|Z|UTC|GMT))?$"
+            "^(\\d{4})-(\\d{2})-(\\d{2})[T\\s](\\d{2}):(\\d{2})(?::(\\d{2}))?(?:\\.\\d+)?(?:\\s*([+-]\\d{2}:?\\d{2}|[+-]\\d{2}|Z|UTC|GMT))?$"
         )
 
         fun sanitizeBaseHost(rawHostInput: String): String? {
@@ -681,9 +680,9 @@ class XmltvEpgService {
 
         fun normalizeName(raw: String): String {
             return Normalizer.normalize(raw.lowercase(Locale.US).trim(), Normalizer.Form.NFD)
-                .replace("\p{InCombiningDiacriticalMarks}+".toRegex(), "")
-                .replace("[^a-z0-9\s]".toRegex(), " ")
-                .replace("\s+".toRegex(), " ")
+                .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+                .replace("[^a-z0-9\\s]".toRegex(), " ")
+                .replace("\\s+".toRegex(), " ")
                 .trim()
         }
 
