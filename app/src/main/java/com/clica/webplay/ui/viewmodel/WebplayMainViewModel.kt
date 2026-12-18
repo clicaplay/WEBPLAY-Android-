@@ -14,6 +14,7 @@ import com.clica.webplay.data.remote.EpgTestResult
 import com.clica.webplay.data.remote.IptvApiService
 import com.clica.webplay.data.remote.SeriesEpisodeItem
 import com.clica.webplay.data.remote.SeriesInfoResult
+import com.clica.webplay.data.remote.TmdbCastMember
 import com.clica.webplay.data.remote.TmdbLogoResolver
 import com.clica.webplay.data.remote.VodInfoResult
 import com.clica.webplay.data.remote.WebplayCentralApiService
@@ -107,6 +108,22 @@ data class VodInfoUiState(
     val errorMessage: String? = null
 )
 
+data class SimilarTitleUiItem(
+    val tmdbId: Int,
+    val title: String,
+    val posterUrl: String?,
+    val rating: Double,
+    val year: String?,
+    val catalogMatch: MediaItemEntity?
+)
+
+data class TmdbDetailsUiState(
+    val isLoading: Boolean = false,
+    val clearLogoUrl: String? = null,
+    val cast: List<TmdbCastMember> = emptyList(),
+    val similar: List<SimilarTitleUiItem> = emptyList()
+)
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class WebplayMainViewModel(
     private val repository: SourceRepository,
@@ -136,6 +153,10 @@ class WebplayMainViewModel(
     val heroClearLogos: StateFlow<Map<String, String?>> = _heroClearLogos.asStateFlow()
     private val inFlightLogoKeys = ConcurrentHashMap.newKeySet<String>()
 
+    private val _tmdbDetailsCache = MutableStateFlow<Map<String, TmdbDetailsUiState>>(emptyMap())
+    val tmdbDetailsCache: StateFlow<Map<String, TmdbDetailsUiState>> = _tmdbDetailsCache.asStateFlow()
+    private val inFlightTmdbDetailKeys = ConcurrentHashMap.newKeySet<String>()
+
     private val continueWatchingGrouper = ContinueWatchingGrouper()
     private val continueWatchingCardLookup = ConcurrentHashMap<String, ContinueWatchingUiModel>()
 
@@ -153,6 +174,7 @@ class WebplayMainViewModel(
             tmdbApiKey = cleaned
         )
         _heroClearLogos.value = emptyMap()
+        _tmdbDetailsCache.value = emptyMap()
     }
 
     fun saveSecureSecret(key: String, value: String?) {
@@ -196,6 +218,102 @@ class WebplayMainViewModel(
     }
 
     /**
+     * Carrega em uma única chamada TMDB o ClearLogo, elenco e títulos semelhantes,
+     * cruzando os títulos semelhantes com os servidores ativos do usuário no Room.
+     */
+    fun loadTmdbExtraDetails(item: MediaItemEntity) {
+        if (item.type == MediaType.LIVE_CHANNEL) return
+        val tmdbInt = item.tmdbId?.trim()?.toIntOrNull() ?: return
+        if (tmdbInt <= 0) return
+
+        val compositeKey = item.compositeId
+        val existing = _tmdbDetailsCache.value[compositeKey]
+        if (existing != null && !existing.isLoading) return
+        if (!inFlightTmdbDetailKeys.add(compositeKey)) return
+
+        val resolverMediaType = when (item.type) {
+            MediaType.SERIES -> TmdbLogoResolver.MediaType.TV
+            else -> TmdbLogoResolver.MediaType.MOVIE
+        }
+
+        _tmdbDetailsCache.update { current ->
+            current + (compositeKey to TmdbDetailsUiState(
+                isLoading = true,
+                clearLogoUrl = _heroClearLogos.value[compositeKey]
+            ))
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val extra = tmdbLogoResolver.getExtraDetails(
+                    tmdbId = tmdbInt,
+                    mediaType = resolverMediaType
+                )
+                if (extra != null) {
+                    val similarIds = extra.similar.map { it.tmdbId.toString() }.distinct()
+                    val hideAdult = !parentalManager.canAccessAdultContent()
+                    val catalogMatches = if (similarIds.isNotEmpty()) {
+                        repository.mediaDao.findCatalogMatchesByTmdbIds(
+                            tmdbIds = similarIds,
+                            type = item.type,
+                            hideAdult = hideAdult
+                        ).associateBy { it.tmdbId.orEmpty() }
+                    } else {
+                        emptyMap()
+                    }
+
+                    val mappedSimilar = extra.similar
+                        .map { sim ->
+                            SimilarTitleUiItem(
+                                tmdbId = sim.tmdbId,
+                                title = sim.title,
+                                posterUrl = sim.posterUrl,
+                                rating = sim.rating,
+                                year = sim.year,
+                                catalogMatch = catalogMatches[sim.tmdbId.toString()]
+                            )
+                        }
+                        .sortedBy { if (it.catalogMatch != null) 0 else 1 }
+
+                    if (!extra.clearLogoUrl.isNullOrBlank()) {
+                        _heroClearLogos.update { cur -> cur + (compositeKey to extra.clearLogoUrl) }
+                    }
+
+                    _tmdbDetailsCache.update { current ->
+                        val base = if (current.size >= maxDetailsCacheSize) {
+                            current.entries.drop(4).associate { it.key to it.value }
+                        } else {
+                            current
+                        }
+                        base + (compositeKey to TmdbDetailsUiState(
+                            isLoading = false,
+                            clearLogoUrl = extra.clearLogoUrl ?: _heroClearLogos.value[compositeKey],
+                            cast = extra.cast,
+                            similar = mappedSimilar
+                        ))
+                    }
+                } else {
+                    _tmdbDetailsCache.update { current ->
+                        current + (compositeKey to TmdbDetailsUiState(
+                            isLoading = false,
+                            clearLogoUrl = _heroClearLogos.value[compositeKey]
+                        ))
+                    }
+                }
+            } catch (_: Throwable) {
+                _tmdbDetailsCache.update { current ->
+                    current + (compositeKey to TmdbDetailsUiState(
+                        isLoading = false,
+                        clearLogoUrl = _heroClearLogos.value[compositeKey]
+                    ))
+                }
+            } finally {
+                inFlightTmdbDetailKeys.remove(compositeKey)
+            }
+        }
+    }
+
+    /**
      * Libera caches em memória sob pressão de RAM (chamado pelo onTrimMemory / onLowMemory).
      */
     fun trimMemoryCaches(aggressive: Boolean = false) {
@@ -206,6 +324,7 @@ class WebplayMainViewModel(
             _seriesInfoCache.value = emptyMap()
             _vodInfoCache.value = emptyMap()
             _heroClearLogos.value = emptyMap()
+            _tmdbDetailsCache.value = emptyMap()
         } else {
             if (_seriesInfoCache.value.size > 6) {
                 _seriesInfoCache.value = _seriesInfoCache.value.entries.toList().takeLast(6).associate { it.key to it.value }
@@ -1448,6 +1567,42 @@ class WebplayMainViewModel(
     fun restartProgress(item: MediaItemEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.watchHistoryDao.restartHistoryItem(contentGroupKey(item))
+        }
+    }
+
+    fun toggleWatched(item: MediaItemEntity, serverId: Long, markAsWatched: Boolean) {
+        if (item.type == MediaType.LIVE_CHANNEL) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val key = contentGroupKey(item)
+            if (!markAsWatched) {
+                repository.watchHistoryDao.deleteHistoryByKey(key)
+            } else {
+                val existing = repository.watchHistoryDao.getHistorySync(key)
+                val safeDur = (existing?.durationMs ?: 0L).coerceAtLeast(1_000L)
+                repository.watchHistoryDao.upsertHistory(
+                    WatchHistoryEntity(
+                        contentGroupKey = key,
+                        profileId = existing?.profileId ?: "default",
+                        mediaType = item.type,
+                        title = item.title.ifBlank { existing?.title.orEmpty() },
+                        posterUrl = item.posterUrl ?: existing?.posterUrl,
+                        lastPlayedServerId = serverId,
+                        seasonNumber = existing?.seasonNumber,
+                        episodeNumber = existing?.episodeNumber,
+                        episodeId = existing?.episodeId,
+                        episodeTitle = existing?.episodeTitle,
+                        nextSeasonNumber = existing?.nextSeasonNumber,
+                        nextEpisodeNumber = existing?.nextEpisodeNumber,
+                        nextEpisodeId = existing?.nextEpisodeId,
+                        nextEpisodeTitle = existing?.nextEpisodeTitle,
+                        nextEpisodeStreamUrl = existing?.nextEpisodeStreamUrl,
+                        positionMs = safeDur,
+                        durationMs = safeDur,
+                        isCompleted = true,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
         }
     }
 
