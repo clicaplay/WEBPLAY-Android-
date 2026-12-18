@@ -1,7 +1,15 @@
 package com.clica.webplay
 
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.app.UiModeManager
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -25,6 +33,9 @@ import com.clica.webplay.ui.screens.WebplayRootApp
 import com.clica.webplay.ui.theme.WebplayTheme
 import com.clica.webplay.ui.viewmodel.WebplayMainViewModel
 import com.clica.webplay.ui.viewmodel.WebplayViewModelFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Dispatcher nativo de teclas físicas do controle remoto (TV Box / Android TV).
@@ -46,6 +57,50 @@ object WebplayRemoteKeyDispatcher {
         } catch (_: Throwable) {
             false
         }
+    }
+}
+
+
+/**
+ * Controlador leve de Picture-in-Picture (PiP) para smartphones e tablets Android 8+.
+ * Não dispara em Android TV / TV Box para preservar o comportamento nativo do controle remoto.
+ */
+object WebplayPipController {
+    @Volatile
+    var isPlaybackEligible: Boolean = false
+        private set
+
+    private val _isInPipMode = MutableStateFlow(false)
+    val isInPipMode: StateFlow<Boolean> = _isInPipMode.asStateFlow()
+
+    fun setPlaybackEligible(eligible: Boolean) {
+        isPlaybackEligible = eligible
+    }
+
+    fun setInPipMode(inPip: Boolean) {
+        _isInPipMode.value = inPip
+    }
+
+    fun supportsPip(context: Context): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    fun isTvDevice(context: Context): Boolean {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    fun requestEnterPip(activity: Activity?): Boolean {
+        if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!supportsPip(activity) || !isPlaybackEligible) return false
+        return runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            activity.enterPictureInPictureMode(params)
+        }.getOrDefault(false)
     }
 }
 
@@ -94,10 +149,20 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (WebplayPipController.isPlaybackEligible && !WebplayPipController.isTvDevice(this)) {
+            WebplayPipController.requestEnterPip(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        addOnPictureInPictureModeChangedListener { info ->
+            WebplayPipController.setInPipMode(info.isInPictureInPictureMode)
+        }
 
         val app = webplayApp
 
