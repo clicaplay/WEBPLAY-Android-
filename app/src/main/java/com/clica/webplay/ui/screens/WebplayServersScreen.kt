@@ -677,6 +677,99 @@ internal fun ServersManagementScreen(
             }
         }
 
+        item(key = "startup_and_locked_channels_card") {
+            val uiPrefs = remember(context) {
+                context.getSharedPreferences("webplay_ui_prefs", Context.MODE_PRIVATE)
+            }
+            var autoPlayLastChannel by remember {
+                mutableStateOf(uiPrefs.getBoolean("auto_play_last_on_launch", false))
+            }
+            val parentalState by viewModel.parentalState.collectAsState()
+            val lockedCount = parentalState.lockedChannelKeys.size
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                color = BgGraphite,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Inicialização e Canais Bloqueados",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Abrir último canal ao iniciar",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Retoma automaticamente o último canal ao vivo assistido ao abrir o WEBPLAY.",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = autoPlayLastChannel,
+                            onCheckedChange = { enabled ->
+                                autoPlayLastChannel = enabled
+                                uiPrefs.edit().putBoolean("auto_play_last_on_launch", enabled).apply()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = AccentRed
+                            )
+                        )
+                    }
+
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Canais bloqueados individualmente: $lockedCount",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Você pode bloquear ou desbloquear qualquer canal pelo botão Opções dentro do player.",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (lockedCount > 0) {
+                            Spacer(Modifier.width(10.dp))
+                            WebplayFocusOutlinedButton(
+                                text = "Desbloquear todos",
+                                onClick = { viewModel.clearAllLockedChannels() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "app_update_card") {
             val ctx = LocalContext.current
             val installedVerName = remember(ctx) { AppUpdateManager.getInstalledVersionName(ctx) }

@@ -2031,6 +2031,24 @@ internal fun WebplayPlayerScreen(
                                 )
                             }
 
+                            // Bloqueio individual do canal atual (PIN parental)
+                            if (isLiveChannel) {
+                                val isIndividuallyLocked = viewModel.isChannelIndividuallyLocked(mediaItem)
+                                PlayerOptionPill(
+                                    label = if (isIndividuallyLocked) "Desbloquear este canal" else "Bloquear este canal (PIN)",
+                                    selected = isIndividuallyLocked,
+                                    onClick = {
+                                        val nowLocked = viewModel.toggleChannelLock(mediaItem)
+                                        statusNotice = if (nowLocked) {
+                                            "Canal bloqueado com PIN parental"
+                                        } else {
+                                            "Bloqueio individual removido deste canal"
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
                             // Atalho rápido para seleção de áudio se disponível
                             if (audioTracks.isNotEmpty()) {
                                 PlayerOptionPill(

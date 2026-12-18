@@ -198,6 +198,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
         viewModel.migrateLegacyFavoritesIfNeeded(context)
     }
 
+    var autoPlayLastAttempted by rememberSaveable { mutableStateOf(false) }
+
     fun recordRecentHistory(compositeId: String) {
         val updated = (listOf(compositeId) + recentHistoryIds.filter { it != compositeId }).take(20)
         recentHistoryIds = updated
@@ -214,11 +216,27 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 val bestSource = viewModel.resolveBestChannelSource(item)
                 val displayTitle = item.logicalChannelName.ifBlank { item.title }
                 recordRecentHistory(bestSource.compositeId)
+                uiPrefs.edit().putString("last_live_channel_id", item.compositeId).apply()
                 activePlaybackTitle = displayTitle
                 activePlayback = Triple(item, bestSource, 0L)
             }
         } else {
             selectedItem = item
+        }
+    }
+
+    // Abrir automaticamente o último canal ao vivo ao iniciar o app (quando ativado nos Ajustes)
+    LaunchedEffect(autoPlayLastAttempted) {
+        if (!autoPlayLastAttempted && activePlayback == null) {
+            autoPlayLastAttempted = true
+            val autoPlayEnabled = uiPrefs.getBoolean("auto_play_last_on_launch", false)
+            val lastChannelId = uiPrefs.getString("last_live_channel_id", null)?.trim()
+            if (autoPlayEnabled && !lastChannelId.isNullOrBlank()) {
+                val lastChannel = viewModel.getMediaItemById(lastChannelId)
+                if (lastChannel != null && lastChannel.type == MediaType.LIVE_CHANNEL) {
+                    handleItemClick(lastChannel)
+                }
+            }
         }
     }
 
@@ -785,6 +803,7 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                             val bestSource = viewModel.resolveBestChannelSource(targetAdult)
                             val displayTitle = targetAdult.logicalChannelName.ifBlank { targetAdult.title }
                             recordRecentHistory(bestSource.compositeId)
+                            uiPrefs.edit().putString("last_live_channel_id", targetAdult.compositeId).apply()
                             activePlaybackTitle = displayTitle
                             activePlayback = Triple(targetAdult, bestSource, 0L)
                         }
