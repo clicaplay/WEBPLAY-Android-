@@ -1040,7 +1040,27 @@ class WebplayMainViewModel(
 
     fun isItemAdultProtected(item: MediaItemEntity): Boolean {
         if (!parentalState.value.isLocked) return false
+        if (item.type == MediaType.LIVE_CHANNEL && parentalManager.isChannelLocked(contentGroupKey(item))) {
+            return true
+        }
         return item.isAdult || ContentClassifier.isAdultContent(item.title, item.category)
+    }
+
+    fun isChannelIndividuallyLocked(item: MediaItemEntity): Boolean {
+        return item.type == MediaType.LIVE_CHANNEL && parentalManager.isChannelLocked(contentGroupKey(item))
+    }
+
+    fun toggleChannelLock(item: MediaItemEntity): Boolean {
+        if (item.type != MediaType.LIVE_CHANNEL) return false
+        return parentalManager.toggleChannelLocked(contentGroupKey(item))
+    }
+
+    fun clearAllLockedChannels() {
+        parentalManager.unlockAllChannels()
+    }
+
+    suspend fun getMediaItemById(compositeId: String): MediaItemEntity? {
+        return repository.mediaDao.getItemByCompositeId(compositeId)
     }
 
     fun contentGroupKey(item: MediaItemEntity): String {
