@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -821,16 +822,13 @@ fun EpgSettingsSection(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, EpgBorder)
     ) {
+        val isCompactScreen = LocalConfiguration.current.screenWidthDp < 540
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            val headerTitle: @Composable (Modifier) -> Unit = { titleMod ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = titleMod
                 ) {
                     Icon(
                         imageVector = Icons.Default.CalendarMonth,
@@ -843,17 +841,22 @@ fun EpgSettingsSection(
                             text = "EPG — Guia de Programação",
                             color = Color.White,
                             fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${epgSources.size} fonte(s) XMLTV (.xml / .xml.gz)",
                             color = EpgTextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            }
+            val headerActions: @Composable () -> Unit = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EpgFocusActionButton(
                         text = if (epgSyncState.isSyncing) "Atualizando..." else "Atualizar EPG",
                         isPrimary = false,
@@ -870,6 +873,26 @@ fun EpgSettingsSection(
                             showFormDialog = true
                         }
                     )
+                }
+            }
+
+            if (isCompactScreen) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    headerTitle(Modifier.fillMaxWidth())
+                    headerActions()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    headerTitle(Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    headerActions()
                 }
             }
 
