@@ -251,7 +251,7 @@ class WebplayMainViewModel(
                 )
                 if (extra != null) {
                     val similarIds = extra.similar.map { it.tmdbId.toString() }.distinct()
-                    val hideAdult = !parentalManager.canAccessAdultContent()
+                    val hideAdult = parentalState.value.isLocked
                     val catalogMatches = if (similarIds.isNotEmpty()) {
                         repository.mediaDao.findCatalogMatchesByTmdbIds(
                             tmdbIds = similarIds,
