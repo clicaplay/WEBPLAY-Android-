@@ -544,6 +544,21 @@ interface MediaDao {
         hideAdult: Boolean
     ): Flow<List<MediaItemEntity>>
 
+    @Query("""
+        SELECT m.* FROM media_items m
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND m.type = :type
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND m.tmdbId IN (:tmdbIds)
+        GROUP BY m.tmdbId
+    """)
+    suspend fun findCatalogMatchesByTmdbIds(
+        tmdbIds: List<String>,
+        type: MediaType,
+        hideAdult: Boolean
+    ): List<MediaItemEntity>
+
     @Query("SELECT * FROM media_items WHERE type = 'LIVE_CHANNEL' AND logicalChannelKey = '' LIMIT :limit")
     suspend fun getUnclassifiedLiveChannels(limit: Int = 500): List<MediaItemEntity>
 
