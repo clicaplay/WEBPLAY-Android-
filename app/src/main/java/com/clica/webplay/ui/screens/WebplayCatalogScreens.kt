@@ -398,7 +398,7 @@ internal fun LiveChannelsScreen(
     val firstChannelFocusRequester = remember { FocusRequester() }
     val guideButtonFocusRequester = remember { FocusRequester() }
     val destaquesFocusRequester = remember { FocusRequester() }
-    var lastHandledFocusNonce by remember { mutableStateOf(0) }
+    var lastHandledFocusNonce by remember { mutableStateOf(focusRequestNonce) }
 
     val channelCategories = remember(homeState.categories) {
         homeState.categories.distinctBy { it.category }
@@ -535,7 +535,7 @@ internal fun LiveChannelsScreen(
                         onSelectCategory(cat)
                     },
                     destaquesFocusRequester = destaquesFocusRequester,
-                    focusRequestNonce = focusRequestNonce,
+                    focusRequestNonce = if (selectedCategory == null && !isFavoritesFilterActive) focusRequestNonce else 0,
                     pinnedFavoritesCount = favoriteLiveChannels.size,
                     isFavoritesSelected = isFavoritesFilterActive,
                     onSelectFavorites = {
