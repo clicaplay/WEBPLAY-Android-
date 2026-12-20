@@ -954,6 +954,7 @@ class IptvApiService {
         val batchSize = 2000
         val batchBuffer = ArrayList<MediaItemEntity>(batchSize)
         val epgLinksBuffer = ArrayList<EpgChannelLinkEntity>(batchSize)
+        val sanitizedCategoryCache = HashMap<String, String>(256)
 
         try {
             conn = openWithFallbackUserAgents(urlStr)
@@ -1044,13 +1045,15 @@ class IptvApiService {
                     val finalId = if (type == MediaType.SERIES) seriesId.ifBlank { streamId } else streamId
                     if (finalId.isBlank()) continue
 
-                    val resolvedCategory = PortugueseTextSanitizer.sanitize(
-                        categoryName.ifBlank { categoryMap[categoryId] ?: defaultCat }
-                    )
+                    val rawCatKey = categoryName.ifBlank { categoryMap[categoryId] ?: defaultCat }
+                    val resolvedCategory = sanitizedCategoryCache.getOrPut(rawCatKey) {
+                        PortugueseTextSanitizer.sanitize(rawCatKey)
+                    }
 
                     val finalName = PortugueseTextSanitizer.sanitize(
                         name.ifBlank { "${type.label} $finalId" }
                     )
+                    val normalizedTitleVal = ContentClassifier.normalize(finalName)
                     val streamUrl = when (type) {
                         MediaType.LIVE_CHANNEL -> "$cleanHost/live/$encUser/$encPass/$finalId.m3u8"
                         MediaType.MOVIE -> "$cleanHost/movie/$encUser/$encPass/$finalId.$ext"
@@ -1062,8 +1065,8 @@ class IptvApiService {
                         MediaType.SERIES -> "ser"
                     }
 
-                    val isAdult = ContentClassifier.isAdultContent(
-                        title = finalName,
+                    val isAdult = ContentClassifier.isAdultContentWithNormalizedTitle(
+                        normalizedTitle = normalizedTitleVal,
                         category = resolvedCategory,
                         apiAdultFlag = apiAdultFlag
                     )
@@ -1095,7 +1098,7 @@ class IptvApiService {
                             serverId = serverId,
                             remoteStreamId = finalId,
                             title = finalName,
-                            normalizedTitle = normalize(finalName),
+                            normalizedTitle = normalizedTitleVal,
                             tmdbId = if (type == MediaType.LIVE_CHANNEL) null else tmdb,
                             type = type,
                             category = resolvedCategory,
