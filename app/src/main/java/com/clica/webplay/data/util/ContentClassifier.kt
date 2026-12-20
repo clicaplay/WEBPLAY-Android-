@@ -1,6 +1,7 @@
 package com.clica.webplay.data.util
 
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
 data class ChannelAnalysisResult(
     val logicalKey: String,
@@ -14,47 +15,18 @@ object ContentClassifier {
     private val diacriticsRegex = "\\p{InCombiningDiacriticalMarks}+".toRegex()
     private val multiSpaceRegex = "\\s+".toRegex()
 
-    // Termos fortes para categorias adultas
-    private val adultCategoryPatterns = listOf(
-        "\\badult[oa]?s?\\b".toRegex(),
-        "\\bxxx\\b".toRegex(),
-        "\\berotic[oa]?s?\\b".toRegex(),
-        "\\bporn[o]?\\b".toRegex(),
-        "(?:^|\\s|\\[|\\()\\+?18\\+?(?:$|\\s|\\]|\\))".toRegex(),
-        "\\bhentai\\b".toRegex(),
-        "\\bplayboy\\b".toRegex(),
-        "\\bsextreme\\b".toRegex(),
-        "\\bsexy\\s*hot\\b".toRegex(),
-        "\\bsexy\\s*prive\\b".toRegex(),
-        "\\bvenus\\b".toRegex(),
-        "\\bpriv[e]\\b".toRegex(),
-        "\\bproibidao\\b".toRegex(),
-        "\\bsexo\\b".toRegex(),
-        "\\bonlyfans\\b".toRegex(),
-        "\\bnsfw\\b".toRegex(),
-        "\\bfor\\s*adults\\b".toRegex()
+    // Regex única combinada para categorias adultas (evita 17 varreduras por item)
+    private val adultCategoryRegex = Regex(
+        "\\b(?:adult[oa]?s?|xxx|erotic[oa]?s?|porn[o]?|hentai|playboy|sextreme|sexy\\s*hot|sexy\\s*prive|venus|prive|proibidao|sexo|onlyfans|nsfw|for\\s*adults)\\b|(?:^|\\s|\\[|\\()\\+?18\\+?(?:$|\\s|\\]|\\))"
     )
 
-    // Termos explícitos para títulos/metadados (evita falsos positivos em filmes comuns)
-    private val adultTitlePatterns = listOf(
-        "\\bxxx\\b".toRegex(),
-        "\\bporn[o]?\\b".toRegex(),
-        "\\berotic[oa]?\\b".toRegex(),
-        "\\bhentai\\b".toRegex(),
-        "\\bplayboy\\b".toRegex(),
-        "\\bsextreme\\b".toRegex(),
-        "\\bsexy\\s*hot\\b".toRegex(),
-        "\\bsexy\\s*prive\\b".toRegex(),
-        "\\bbrazzers\\b".toRegex(),
-        "\\bbangbros\\b".toRegex(),
-        "\\bxvideos\\b".toRegex(),
-        "\\bredtube\\b".toRegex(),
-        "\\bpornhub\\b".toRegex(),
-        "(?:\\[|\\()\\+?18\\+?(?:\\]|\\))".toRegex(),
-        "\\bproibidao\\b".toRegex(),
-        "\\bsexo\\s+explicito\\b".toRegex(),
-        "\\badulto\\s*18\\b".toRegex()
+    // Regex única combinada para títulos/metadados adultos (evita falsos positivos em filmes comuns)
+    private val adultTitleRegex = Regex(
+        "\\b(?:xxx|porn[o]?|erotic[oa]?|hentai|playboy|sextreme|sexy\\s*hot|sexy\\s*prive|brazzers|bangbros|xvideos|redtube|pornhub|proibidao|sexo\\s+explicito|adulto\\s*18)\\b|(?:\\[|\\()\\+?18\\+?(?:\\]|\\))"
     )
+
+    // Cache em memória de categorias já classificadas (reduz drasticamente CPU durante sync)
+    private val adultCategoryCache = ConcurrentHashMap<String, Boolean>(256)
 
     private val qualityPatterns = listOf(
         Triple("(?:\\b|[\\[\\(\\|\\-])(?:4k|uhd|2160p)(?:\\b|[\\]\\)\\|\\-])".toRegex(), "4K", 400),
@@ -99,31 +71,71 @@ object ContentClassifier {
     private val displayMgRegex = "\\bMG\\b$".toRegex(RegexOption.IGNORE_CASE)
 
     fun normalize(input: String): String {
-        return Normalizer.normalize(input.lowercase().trim(), Normalizer.Form.NFD)
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return ""
+        var isPureAscii = true
+        var hasMultiSpace = false
+        var prevSpace = false
+        for (i in 0 until trimmed.length) {
+            val c = trimmed[i]
+            if (c.code >= 128) {
+                isPureAscii = false
+                break
+            }
+            val isWs = c <= ' '
+            if (isWs && prevSpace) hasMultiSpace = true
+            prevSpace = isWs
+        }
+        if (isPureAscii) {
+            val lower = trimmed.lowercase()
+            return if (hasMultiSpace) lower.replace(multiSpaceRegex, " ") else lower
+        }
+        return Normalizer.normalize(trimmed.lowercase(), Normalizer.Form.NFD)
             .replace(diacriticsRegex, "")
             .replace(multiSpaceRegex, " ")
+    }
+
+    fun isAdultCategory(category: String): Boolean {
+        val key = category.trim()
+        if (key.isEmpty()) return false
+        return adultCategoryCache.getOrPut(key) {
+            if (adultCategoryCache.size > 4096) adultCategoryCache.clear()
+            val normCat = normalize(key)
+            adultCategoryRegex.containsMatchIn(normCat)
+        }
     }
 
     /**
      * Classifica conteúdo adulto combinando:
      * 1. Flag is_adult fornecida pelo servidor Xtream Codes
-     * 2. Nome da categoria
-     * 3. Título e metadados explícitos
+     * 2. Nome da categoria (com cache em memória)
+     * 3. Título e metadados explícitos (regex única combinada)
      */
     fun isAdultContent(
         title: String,
         category: String,
         apiAdultFlag: String? = null
     ): Boolean {
-        val flag = apiAdultFlag?.trim()?.lowercase()
-        if (flag == "1" || flag == "true" || flag == "yes") return true
+        return isAdultContentWithNormalizedTitle(
+            normalizedTitle = normalize(title),
+            category = category,
+            apiAdultFlag = apiAdultFlag
+        )
+    }
 
-        val normCat = normalize(category)
-        if (adultCategoryPatterns.any { it.containsMatchIn(normCat) }) return true
-
-        val normTitle = normalize(title)
-        if (adultTitlePatterns.any { it.containsMatchIn(normTitle) }) return true
-
+    fun isAdultContentWithNormalizedTitle(
+        normalizedTitle: String,
+        category: String,
+        apiAdultFlag: String? = null
+    ): Boolean {
+        if (!apiAdultFlag.isNullOrBlank()) {
+            val flag = apiAdultFlag.trim()
+            if (flag == "1" || flag.equals("true", ignoreCase = true) || flag.equals("yes", ignoreCase = true)) {
+                return true
+            }
+        }
+        if (isAdultCategory(category)) return true
+        if (normalizedTitle.isNotEmpty() && adultTitleRegex.containsMatchIn(normalizedTitle)) return true
         return false
     }
 
