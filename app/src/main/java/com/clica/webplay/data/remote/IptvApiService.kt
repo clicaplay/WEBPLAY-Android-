@@ -8,12 +8,16 @@ import com.clica.webplay.data.local.MediaType
 import com.clica.webplay.data.local.ServerEntity
 import com.clica.webplay.data.util.ContentClassifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.FilterInputStream
+import java.util.zip.GZIPInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.ConnectException
@@ -610,9 +614,12 @@ class IptvApiService {
             }
 
             emitProgress("Carregando categorias...", SyncMediaPhase.CATEGORIES, 0, 0, 0, null)
-            val liveCategories = fetchCategoryMap("$baseUrl&action=get_live_categories")
-            val vodCategories = fetchCategoryMap("$baseUrl&action=get_vod_categories")
-            val seriesCategories = fetchCategoryMap("$baseUrl&action=get_series_categories")
+            val (liveCategories, vodCategories, seriesCategories) = coroutineScope {
+                val liveDef = async { fetchCategoryMap("$baseUrl&action=get_live_categories") }
+                val vodDef = async { fetchCategoryMap("$baseUrl&action=get_vod_categories") }
+                val seriesDef = async { fetchCategoryMap("$baseUrl&action=get_series_categories") }
+                Triple(liveDef.await(), vodDef.await(), seriesDef.await())
+            }
 
             var channelsCount = 0
             var moviesCount = 0
@@ -944,7 +951,7 @@ class IptvApiService {
     ): Int {
         var totalCount = 0
         var conn: HttpURLConnection? = null
-        val batchSize = 500
+        val batchSize = 2000
         val batchBuffer = ArrayList<MediaItemEntity>(batchSize)
         val epgLinksBuffer = ArrayList<EpgChannelLinkEntity>(batchSize)
 
@@ -953,7 +960,7 @@ class IptvApiService {
             if (conn.responseCode !in 200..299) return 0
 
             val contentLength = conn.contentLengthLong
-            val countingStream = CountingInputStream(conn.inputStream)
+            val countingStream = CountingInputStream(openDecodedStream(conn))
             fun currentByteProgress(): Float? {
                 return if (contentLength > 0L) {
                     (countingStream.bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
@@ -1144,7 +1151,7 @@ class IptvApiService {
         try {
             conn = openWithFallbackUserAgents(urlStr)
             if (conn.responseCode !in 200..299) return map
-            JsonReader(InputStreamReader(conn.inputStream, resolveReaderCharsetName(conn.contentType))).use { reader ->
+            JsonReader(InputStreamReader(openDecodedStream(conn), resolveReaderCharsetName(conn.contentType))).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
                 reader.beginArray()
@@ -1218,6 +1225,21 @@ class IptvApiService {
             trimmed.startsWith("//") -> "http:$trimmed"
             trimmed.startsWith("/") -> "$cleanHost$trimmed"
             else -> trimmed
+        }
+    }
+
+    private fun openDecodedStream(conn: HttpURLConnection, isError: Boolean = false): InputStream {
+        val raw = if (isError) (conn.errorStream ?: conn.inputStream) else conn.inputStream
+        val buffered = BufferedInputStream(raw, 32 * 1024)
+        buffered.mark(2)
+        val b1 = buffered.read()
+        val b2 = buffered.read()
+        buffered.reset()
+        val isGzipMagic = (b1 == 0x1F && b2 == 0x8B)
+        return if (isGzipMagic || conn.contentEncoding.equals("gzip", ignoreCase = true)) {
+            if (isGzipMagic) BufferedInputStream(GZIPInputStream(buffered, 32 * 1024), 32 * 1024) else buffered
+        } else {
+            buffered
         }
     }
 
@@ -1335,7 +1357,7 @@ class IptvApiService {
 
     private fun readConnectionTextSafely(conn: HttpURLConnection, isError: Boolean): String {
         val stream = runCatching {
-            if (isError) conn.errorStream ?: conn.inputStream else conn.inputStream
+            openDecodedStream(conn, isError = isError)
         }.getOrNull() ?: return ""
         return runCatching {
             val bytes = stream.use { it.readBytes() }
@@ -1535,6 +1557,7 @@ class IptvApiService {
             instanceFollowRedirects = false
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", acceptHeader)
+            setRequestProperty("Accept-Encoding", "gzip")
         }
         if (conn is HttpsURLConnection && allowInsecureCert && !isOfficialCentralHost(urlStr)) {
             conn.sslSocketFactory = trustAllSocketFactory
