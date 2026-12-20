@@ -107,6 +107,17 @@ abstract class WebplayDatabase : RoomDatabase() {
                     "webplay_sources.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                    .addCallback(object : RoomDatabase.Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            runCatching {
+                                db.execSQL("PRAGMA synchronous = NORMAL")
+                                db.execSQL("PRAGMA temp_store = MEMORY")
+                                db.execSQL("PRAGMA cache_size = -8000")
+                            }
+                        }
+                    })
                     .build()
                     .also { INSTANCE = it }
             }
