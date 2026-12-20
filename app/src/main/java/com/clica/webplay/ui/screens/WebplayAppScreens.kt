@@ -134,6 +134,8 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var activeCategoryName by remember { mutableStateOf<String?>(null) }
+    var selectedLiveChannelCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var isLiveFavoritesFilterActive by rememberSaveable { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activePlayback by remember { mutableStateOf<Triple<MediaItemEntity, ContentSourceUiModel, Long>?>(null) }
     var activePlaybackTitle by remember { mutableStateOf<String?>(null) }
@@ -173,6 +175,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                 if (isTvOrLargeScreen && currentSection in setOf(NavSection.MOVIES, NavSection.SERIES)) {
                     sectionFocusNonce++
                 }
+            }
+            currentSection == NavSection.CHANNELS && (selectedLiveChannelCategory != null || isLiveFavoritesFilterActive) -> {
+                selectedLiveChannelCategory = null
+                isLiveFavoritesFilterActive = false
             }
             currentSection != NavSection.HOME -> {
                 currentSection = NavSection.HOME
@@ -515,6 +521,10 @@ fun WebplayRootApp(viewModel: WebplayMainViewModel) {
                                     servers = state.servers,
                                     selectedServerId = state.selectedServerId,
                                     favoriteKeys = favoriteKeys,
+                                    selectedCategory = selectedLiveChannelCategory,
+                                    isFavoritesFilterActive = isLiveFavoritesFilterActive,
+                                    onSelectCategory = { selectedLiveChannelCategory = it },
+                                    onSetFavoritesFilter = { isLiveFavoritesFilterActive = it },
                                     focusRequestNonce = sectionFocusNonce,
                                     onSelectServer = viewModel::selectServerFilter,
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },

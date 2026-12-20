@@ -360,6 +360,10 @@ internal fun LiveChannelsScreen(
     servers: List<ServerEntity>,
     selectedServerId: Long?,
     favoriteKeys: Set<String>,
+    selectedCategory: String? = null,
+    isFavoritesFilterActive: Boolean = false,
+    onSelectCategory: (String?) -> Unit = {},
+    onSetFavoritesFilter: (Boolean) -> Unit = {},
     focusRequestNonce: Int = 0,
     onSelectServer: (Long?) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
@@ -383,8 +387,7 @@ internal fun LiveChannelsScreen(
     val configuration = LocalConfiguration.current
     val isTvOrLargeScreen = configuration.screenWidthDp >= 600
     val listState = rememberLazyListState()
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
-    var isFavoritesFilterActive by remember { mutableStateOf(false) }
+
     var showMobileCategoriesDrawer by remember { mutableStateOf(false) }
     var channels by remember { mutableStateOf<List<MediaItemEntity>>(emptyList()) }
     var nextOffset by remember { mutableStateOf(0) }
@@ -510,8 +513,8 @@ internal fun LiveChannelsScreen(
             focusRequestNonce > 0 &&
             focusRequestNonce != lastHandledFocusNonce
         ) {
-            isFavoritesFilterActive = false
-            selectedCategory = null
+            onSetFavoritesFilter(false)
+            onSelectCategory(null)
             lastHandledFocusNonce = focusRequestNonce
         }
     }
@@ -524,20 +527,20 @@ internal fun LiveChannelsScreen(
                     categories = channelCategories,
                     activeCategoryName = selectedCategory,
                     onSelectAll = {
-                        isFavoritesFilterActive = false
-                        selectedCategory = null
+                        onSetFavoritesFilter(false)
+                        onSelectCategory(null)
                     },
                     onSelectCategory = { cat ->
-                        isFavoritesFilterActive = false
-                        selectedCategory = cat
+                        onSetFavoritesFilter(false)
+                        onSelectCategory(cat)
                     },
                     destaquesFocusRequester = destaquesFocusRequester,
                     focusRequestNonce = focusRequestNonce,
                     pinnedFavoritesCount = favoriteLiveChannels.size,
                     isFavoritesSelected = isFavoritesFilterActive,
                     onSelectFavorites = {
-                        isFavoritesFilterActive = true
-                        selectedCategory = null
+                        onSetFavoritesFilter(true)
+                        onSelectCategory(null)
                     },
                     modifier = Modifier.width(214.dp)
                 )
@@ -709,20 +712,20 @@ internal fun LiveChannelsScreen(
                     categories = channelCategories,
                     activeCategoryName = selectedCategory,
                     onSelectAll = {
-                        isFavoritesFilterActive = false
-                        selectedCategory = null
+                        onSetFavoritesFilter(false)
+                        onSelectCategory(null)
                         showMobileCategoriesDrawer = false
                     },
                     onSelectCategory = { cat ->
-                        isFavoritesFilterActive = false
-                        selectedCategory = cat
+                        onSetFavoritesFilter(false)
+                        onSelectCategory(cat)
                         showMobileCategoriesDrawer = false
                     },
                     pinnedFavoritesCount = favoriteLiveChannels.size,
                     isFavoritesSelected = isFavoritesFilterActive,
                     onSelectFavorites = {
-                        isFavoritesFilterActive = true
-                        selectedCategory = null
+                        onSetFavoritesFilter(true)
+                        onSelectCategory(null)
                         showMobileCategoriesDrawer = false
                     },
                     modifier = Modifier
