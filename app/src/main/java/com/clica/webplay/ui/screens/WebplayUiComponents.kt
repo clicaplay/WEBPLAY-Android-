@@ -594,6 +594,8 @@ internal fun LeftCategorySidebar(
     onSelectFavorites: (() -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
+    val activeCategoryFocusRequester = remember { FocusRequester() }
+    var hasRestoredActiveCategoryFocus by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusRequestNonce) {
         if (focusRequestNonce > 0 && destaquesFocusRequester != null) {
@@ -602,6 +604,30 @@ internal fun LeftCategorySidebar(
             }
             withFrameNanos { }
             runCatching { destaquesFocusRequester.requestFocus() }
+        }
+    }
+
+    // Ao remontar a tela (ex.: voltar do player), rola até a categoria ativa e restaura o foco/marcação nela
+    LaunchedEffect(activeCategoryName, isFavoritesSelected, categories.size) {
+        if (hasRestoredActiveCategoryFocus) return@LaunchedEffect
+        val headerOffset = if (onSelectFavorites != null) 2 else 1
+        when {
+            isFavoritesSelected && onSelectFavorites != null -> {
+                hasRestoredActiveCategoryFocus = true
+                runCatching { listState.scrollToItem(0) }
+                withFrameNanos { }
+                runCatching { activeCategoryFocusRequester.requestFocus() }
+            }
+            !activeCategoryName.isNullOrBlank() && categories.isNotEmpty() -> {
+                val catIdx = categories.indexOfFirst { it.category == activeCategoryName }
+                if (catIdx >= 0) {
+                    hasRestoredActiveCategoryFocus = true
+                    val targetListIdx = headerOffset + catIdx
+                    runCatching { listState.scrollToItem((targetListIdx - 2).coerceAtLeast(0)) }
+                    withFrameNanos { }
+                    runCatching { activeCategoryFocusRequester.requestFocus() }
+                }
+            }
         }
     }
 
@@ -662,6 +688,11 @@ internal fun LeftCategorySidebar(
                         count = pinnedFavoritesCount,
                         selected = isFavoritesSelected,
                         onClick = onSelectFavorites,
+                        modifier = if (isFavoritesSelected) {
+                            Modifier.focusRequester(activeCategoryFocusRequester)
+                        } else {
+                            Modifier
+                        },
                         leadingIcon = Icons.Default.Star,
                         leadingIconTint = RatingGold
                     )
@@ -681,11 +712,17 @@ internal fun LeftCategorySidebar(
                 )
             }
             items(categories, key = { "cat_side_${it.category}" }) { cat ->
+                val isSelectedCat = activeCategoryName == cat.category
                 CategorySidebarRow(
                     label = cat.category,
                     count = cat.itemCount,
-                    selected = activeCategoryName == cat.category,
-                    onClick = { onSelectCategory(cat.category) }
+                    selected = isSelectedCat,
+                    onClick = { onSelectCategory(cat.category) },
+                    modifier = if (isSelectedCat) {
+                        Modifier.focusRequester(activeCategoryFocusRequester)
+                    } else {
+                        Modifier
+                    }
                 )
             }
         }
@@ -712,12 +749,12 @@ private fun CategorySidebarRow(
             .background(
                 when {
                     isFocused -> AccentRed
-                    selected -> AccentRed.copy(alpha = 0.24f)
+                    selected -> AccentRed.copy(alpha = 0.34f)
                     else -> Color.Transparent
                 }
             )
             .border(
-                width = if (isFocused) 2.dp else if (selected) 1.dp else 0.dp,
+                width = if (isFocused) 2.dp else if (selected) 1.5.dp else 0.dp,
                 color = when {
                     isFocused -> Color.White
                     selected -> AccentRed
