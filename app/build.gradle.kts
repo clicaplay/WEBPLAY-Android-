@@ -13,8 +13,8 @@ android {
         applicationId = "com.clica.webplay"
         minSdk = 24
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.4.4"
+        versionCode = 17
+        versionName = "1.4.5"
     }
 
     signingConfigs {
