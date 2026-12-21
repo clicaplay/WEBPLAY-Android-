@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,6 +49,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -62,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +112,7 @@ private fun DialogFocusActionButton(
     text: String,
     isPrimary: Boolean,
     primaryColor: Color = AccentRed,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -132,7 +136,7 @@ private fun DialogFocusActionButton(
                 else -> BorderSubtle
             }
         ),
-        modifier = Modifier.scale(scale)
+        modifier = modifier.scale(scale)
     ) {
         Text(
             text = text,
@@ -909,6 +913,69 @@ private fun ServerFormDialog(
     var pass by remember(initialServer) { mutableStateOf(initialServer?.password ?: "") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val nameFocus = remember { FocusRequester() }
+    val hostFocus = remember { FocusRequester() }
+    val userFocus = remember { FocusRequester() }
+    val passFocus = remember { FocusRequester() }
+    val saveFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AccentRed,
+        unfocusedBorderColor = BorderSubtle,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White
+    )
+
+    fun focusWithScroll(target: FocusRequester, scrollPx: Int) {
+        scope.launch {
+            runCatching { scrollState.animateScrollTo(scrollPx) }
+            runCatching { target.requestFocus() }
+        }
+    }
+
+    fun Modifier.tvFieldNavigation(
+        currentFocus: FocusRequester,
+        prevFocus: FocusRequester?,
+        nextFocus: FocusRequester,
+        scrollPx: Int
+    ): Modifier = this
+        .fillMaxWidth()
+        .focusRequester(currentFocus)
+        .focusProperties {
+            if (prevFocus != null) up = prevFocus
+            down = nextFocus
+            next = nextFocus
+        }
+        .onFocusChanged { state ->
+            if (state.isFocused) {
+                scope.launch { runCatching { scrollState.animateScrollTo(scrollPx) } }
+            }
+        }
+        .onPreviewKeyEvent { ev ->
+            if (ev.type == KeyEventType.KeyDown) {
+                when (ev.key) {
+                    Key.DirectionDown -> {
+                        runCatching { nextFocus.requestFocus() }
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        if (prevFocus != null) {
+                            runCatching { prevFocus.requestFocus() }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            } else {
+                false
+            }
+        }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BgGraphite,
@@ -923,7 +990,7 @@ private fun ServerFormDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
@@ -931,11 +998,16 @@ private fun ServerFormDialog(
                     onValueChange = { name = it; errorMsg = null },
                     singleLine = true,
                     label = { Text("Nome do Servidor", color = TextSecondary) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentRed,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusWithScroll(hostFocus, 140) }
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.tvFieldNavigation(
+                        currentFocus = nameFocus,
+                        prevFocus = null,
+                        nextFocus = hostFocus,
+                        scrollPx = 0
                     )
                 )
                 OutlinedTextField(
@@ -943,11 +1015,19 @@ private fun ServerFormDialog(
                     onValueChange = { host = it; errorMsg = null },
                     singleLine = true,
                     label = { Text("URL / Host ou link M3U", color = TextSecondary) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentRed,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusWithScroll(userFocus, 280) }
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.tvFieldNavigation(
+                        currentFocus = hostFocus,
+                        prevFocus = nameFocus,
+                        nextFocus = userFocus,
+                        scrollPx = 140
                     )
                 )
                 OutlinedTextField(
@@ -955,11 +1035,16 @@ private fun ServerFormDialog(
                     onValueChange = { user = it; errorMsg = null },
                     singleLine = true,
                     label = { Text("Usuário (opcional p/ M3U direto)", color = TextSecondary) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentRed,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusWithScroll(passFocus, 420) }
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.tvFieldNavigation(
+                        currentFocus = userFocus,
+                        prevFocus = hostFocus,
+                        nextFocus = passFocus,
+                        scrollPx = 280
                     )
                 )
                 OutlinedTextField(
@@ -967,11 +1052,16 @@ private fun ServerFormDialog(
                     onValueChange = { pass = it; errorMsg = null },
                     singleLine = true,
                     label = { Text("Senha (opcional p/ M3U direto)", color = TextSecondary) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentRed,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { runCatching { saveFocus.requestFocus() } }
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.tvFieldNavigation(
+                        currentFocus = passFocus,
+                        prevFocus = userFocus,
+                        nextFocus = saveFocus,
+                        scrollPx = 420
                     )
                 )
                 if (errorMsg != null) {
@@ -984,6 +1074,12 @@ private fun ServerFormDialog(
                 text = "Salvar",
                 isPrimary = true,
                 primaryColor = AccentRed,
+                modifier = Modifier
+                    .focusRequester(saveFocus)
+                    .focusProperties {
+                        up = passFocus
+                        left = cancelFocus
+                    },
                 onClick = {
                     if (name.isBlank() || host.isBlank()) {
                         errorMsg = "Informe pelo menos o nome e a URL do servidor."
@@ -997,6 +1093,12 @@ private fun ServerFormDialog(
             DialogFocusActionButton(
                 text = "Cancelar",
                 isPrimary = false,
+                modifier = Modifier
+                    .focusRequester(cancelFocus)
+                    .focusProperties {
+                        up = passFocus
+                        right = saveFocus
+                    },
                 onClick = onDismiss
             )
         }
