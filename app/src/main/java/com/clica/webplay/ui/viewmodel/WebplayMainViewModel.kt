@@ -1473,7 +1473,16 @@ class WebplayMainViewModel(
             normalizedTitle = item.normalizedTitle,
             type = item.type,
             preferredServerId = item.serverId
-        )
+        ).map { sources ->
+            val byServer = LinkedHashMap<Long, ContentSourceUiModel>()
+            for (src in sources) {
+                val existing = byServer[src.serverId]
+                if (existing == null || src.compositeId == item.compositeId) {
+                    byServer[src.serverId] = src
+                }
+            }
+            byServer.values.toList()
+        }
     }
 
     fun observeHistory(item: MediaItemEntity): Flow<WatchHistoryEntity?> {
