@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URLEncoder
 import java.util.Locale
 
 data class TmdbCastMember(
@@ -50,6 +51,7 @@ class TmdbLogoResolver(
     private val memoryCache = LruCache<String, String>(200)
     private val overviewCache = LruCache<String, String>(200)
     private val extraDetailsCache = LruCache<String, TmdbExtraDetails>(120)
+    private val titleSearchCache = LruCache<String, Int>(250)
 
     enum class MediaType(val pathSegment: String) {
         MOVIE("movie"),
@@ -187,6 +189,91 @@ class TmdbLogoResolver(
 
         overviewCache.put(cacheKey, overview ?: NO_LOGO_SENTINEL)
         overview
+    }
+
+    private val iptvBracketTagRegex = Regex("""[\[\(][^\]\)]*(?:4k|uhd|2160p|fhd|full\s*hd|1080p|hd|720p|sd|480p|hdr10?|dolby|atmos|dub|leg|dual|nac|cam|ts|h\.?265|hevc|h\.?264|60fps|multi|pt-?br|sub)[^\]\)]*[\]\)]""", RegexOption.IGNORE_CASE)
+    private val iptvYearRegex = Regex("""[\[\(\s]+((?:19|20)\d{2})[\]\)\s]*""")
+    private val iptvLooseTagRegex = Regex("""\b(?:4k|uhd|2160p|fhd|full\s*hd|1080p|hd|720p|sd|480p|hdr10?|dub|dublado|leg|legendado|dual|nacional|nac|cam|h\.?265|hevc|h\.?264|60fps)\b""", RegexOption.IGNORE_CASE)
+    private val iptvLeadingSymbolRegex = Regex("""^[#@\*\|\-:\s]+""")
+    private val iptvMultiSpaceRegex = Regex("""\s+""")
+
+    /**
+     * Limpa tags comuns de listas IPTV (4K, [HDR], DUB, LEG, ano, #) e busca o TMDB ID por título.
+     */
+    suspend fun searchTmdbIdByTitle(
+        rawTitle: String,
+        mediaType: MediaType
+    ): Int? = withContext(Dispatchers.IO) {
+        if (rawTitle.isBlank() || tmdbApiKey.isBlank()) return@withContext null
+
+        val yearMatch = iptvYearRegex.find(rawTitle)
+        val extractedYear = yearMatch?.groupValues?.getOrNull(1)
+
+        var cleaned = rawTitle
+            .replace(iptvBracketTagRegex, " ")
+            .replace(iptvYearRegex, " ")
+            .replace(iptvLooseTagRegex, " ")
+            .replace(iptvLeadingSymbolRegex, "")
+            .replace("|", " ")
+            .replace(" - ", " ")
+            .replace(iptvMultiSpaceRegex, " ")
+            .trim()
+
+        if (cleaned.length < 2) {
+            cleaned = rawTitle.replace(iptvLeadingSymbolRegex, "").trim()
+        }
+        if (cleaned.isBlank()) return@withContext null
+
+        val cacheKey = "search_${mediaType.pathSegment}_${cleaned.lowercase(Locale.ROOT)}_${extractedYear.orEmpty()}"
+        titleSearchCache.get(cacheKey)?.let { cachedId ->
+            return@withContext if (cachedId > 0) cachedId else null
+        }
+
+        val encodedQuery = URLEncoder.encode(cleaned, "UTF-8")
+        val yearParam = when {
+            extractedYear.isNullOrBlank() -> ""
+            mediaType == MediaType.MOVIE -> "&year=$extractedYear"
+            else -> "&first_air_date_year=$extractedYear"
+        }
+
+        suspend fun executeSearch(withYear: Boolean): Int? {
+            val url = "$TMDB_BASE_URL/search/${mediaType.pathSegment}" +
+                "?api_key=$tmdbApiKey&language=pt-BR&include_adult=false&query=$encodedQuery" +
+                (if (withYear) yearParam else "")
+            var conn: HttpURLConnection? = null
+            return try {
+                conn = WebplayResilientDns.openResilientConnection(
+                    urlString = url,
+                    connectTimeoutMs = 8_000,
+                    readTimeoutMs = 10_000
+                ).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/json")
+                }
+                if (conn.responseCode !in 200..299) {
+                    null
+                } else {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val results = JSONObject(body).optJSONArray("results")
+                    if (results != null && results.length() > 0) {
+                        val firstId = results.optJSONObject(0)?.optInt("id", 0) ?: 0
+                        if (firstId > 0) firstId else null
+                    } else {
+                        null
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
+        val foundId = executeSearch(withYear = yearParam.isNotEmpty())
+            ?: if (yearParam.isNotEmpty()) executeSearch(withYear = false) else null
+
+        titleSearchCache.put(cacheKey, foundId ?: -1)
+        foundId
     }
 
     /**
