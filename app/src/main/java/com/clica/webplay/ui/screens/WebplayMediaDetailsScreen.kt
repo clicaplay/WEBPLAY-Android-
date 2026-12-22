@@ -138,7 +138,8 @@ internal fun MediaDetailsScreen(
     onOpenSimilarItem: (MediaItemEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val isTvLayout = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val configuration = LocalConfiguration.current
+    val isTvLayout = configuration.smallestScreenWidthDp >= 600
     var clearLogoFailed by remember(mediaItem.compositeId, heroClearLogoUrl, tmdbDetailsState?.clearLogoUrl) {
         mutableStateOf(false)
     }
@@ -470,7 +471,7 @@ internal fun MediaDetailsScreen(
                 if (mediaItem.type != MediaType.SERIES) {
                     val resumeMs = watchHistory?.positionMs ?: 0L
                     val isPortraitPhone = !isTvLayout && configuration.screenWidthDp < 600
-                    val fallbackSource = selectedSource ?: sources.firstOrNull()
+                    val fallbackSource = selectedSource ?: compatibleSources.firstOrNull()
                     val canPlaySource = fallbackSource != null
                     val playCtaLabel = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR AGORA"
 
