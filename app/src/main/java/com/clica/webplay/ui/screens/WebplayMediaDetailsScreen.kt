@@ -469,25 +469,40 @@ internal fun MediaDetailsScreen(
 
                 if (mediaItem.type != MediaType.SERIES) {
                     val resumeMs = watchHistory?.positionMs ?: 0L
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    val isPortraitPhone = !isTvLayout && configuration.screenWidthDp < 600
+                    val fallbackSource = selectedSource ?: sources.firstOrNull()
+                    val canPlaySource = fallbackSource != null
+                    val playCtaLabel = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR AGORA"
+
+                    @Composable
+                    fun PlayPrimaryButton(btnModifier: Modifier) {
                         Button(
-                            onClick = { selectedSource?.let { onPlayFromSource(it, resumeMs, mediaItem.title) } },
-                            enabled = selectedSource?.isAvailable == true,
+                            onClick = { fallbackSource?.let { onPlayFromSource(it, resumeMs, mediaItem.title) } },
+                            enabled = canPlaySource,
                             interactionSource = playBtnInteraction,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentRed,
+                                disabledContainerColor = AccentRed.copy(alpha = 0.45f)
+                            ),
                             border = if (isPlayBtnFocused) BorderStroke(2.5.dp, Color.White) else null,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f).height(50.dp).scale(playBtnScale)
+                            modifier = btnModifier.height(50.dp).scale(playBtnScale)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (resumeMs > 0L) "CONTINUAR" else "ASSISTIR AGORA",
+                                text = playCtaLabel,
                                 color = Color.White,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
 
+                    @Composable
+                    fun MyListSecondaryButton(btnModifier: Modifier) {
                         OutlinedButton(
                             onClick = onToggleMyList,
                             interactionSource = listBtnInteraction,
@@ -499,7 +514,7 @@ internal fun MediaDetailsScreen(
                                 containerColor = if (isListBtnFocused) AccentRed.copy(alpha = 0.25f) else BgGraphite
                             ),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(50.dp).scale(listBtnScale)
+                            modifier = btnModifier.height(50.dp).scale(listBtnScale)
                         ) {
                             Icon(
                                 imageVector = if (isInMyList) Icons.Default.Check else Icons.Default.Add,
@@ -510,52 +525,83 @@ internal fun MediaDetailsScreen(
                             Text(
                                 text = if (isInMyList) "Na Lista" else "Minha Lista",
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
+                    }
 
-                        if (mediaItem.type == MediaType.MOVIE) {
-                            val isWatched = watchHistory?.isCompleted == true
-                            val watchedInteraction = remember { MutableInteractionSource() }
-                            val isWatchedFocused by watchedInteraction.collectIsFocusedAsState()
-                            val watchedScale by animateFloatAsState(
-                                targetValue = if (isWatchedFocused) 1.04f else 1f,
-                                animationSpec = tween(140),
-                                label = "detWatchedScale"
+                    @Composable
+                    fun WatchedSecondaryButton(btnModifier: Modifier) {
+                        val isWatched = watchHistory?.isCompleted == true
+                        val watchedInteraction = remember { MutableInteractionSource() }
+                        val isWatchedFocused by watchedInteraction.collectIsFocusedAsState()
+                        val watchedScale by animateFloatAsState(
+                            targetValue = if (isWatchedFocused) 1.04f else 1f,
+                            animationSpec = tween(140),
+                            label = "detWatchedScale"
+                        )
+                        OutlinedButton(
+                            onClick = { onToggleWatched(activeServerId, !isWatched) },
+                            interactionSource = watchedInteraction,
+                            border = BorderStroke(
+                                width = if (isWatchedFocused) 2.5.dp else 1.dp,
+                                color = when {
+                                    isWatchedFocused -> Color.White
+                                    isWatched -> StatusOnline.copy(alpha = 0.85f)
+                                    else -> BorderSubtle
+                                }
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = when {
+                                    isWatchedFocused -> AccentRed.copy(alpha = 0.25f)
+                                    isWatched -> StatusOnline.copy(alpha = 0.16f)
+                                    else -> BgGraphite
+                                }
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = btnModifier.height(50.dp).scale(watchedScale)
+                        ) {
+                            Icon(
+                                imageVector = if (isWatched) Icons.Default.CheckCircle else Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = if (isWatched) StatusOnline else Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
-                            OutlinedButton(
-                                onClick = { onToggleWatched(activeServerId, !isWatched) },
-                                interactionSource = watchedInteraction,
-                                border = BorderStroke(
-                                    width = if (isWatchedFocused) 2.5.dp else 1.dp,
-                                    color = when {
-                                        isWatchedFocused -> Color.White
-                                        isWatched -> StatusOnline.copy(alpha = 0.85f)
-                                        else -> BorderSubtle
-                                    }
-                                ),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = when {
-                                        isWatchedFocused -> AccentRed.copy(alpha = 0.25f)
-                                        isWatched -> StatusOnline.copy(alpha = 0.16f)
-                                        else -> BgGraphite
-                                    }
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(50.dp).scale(watchedScale)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isWatched) "Assistido" else "Marcar assistido",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (isPortraitPhone) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            PlayPrimaryButton(Modifier.fillMaxWidth())
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    imageVector = if (isWatched) Icons.Default.CheckCircle else Icons.Default.Visibility,
-                                    contentDescription = null,
-                                    tint = if (isWatched) StatusOnline else Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (isWatched) "Assistido" else "Marcar assistido",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                MyListSecondaryButton(Modifier.weight(1f))
+                                if (mediaItem.type == MediaType.MOVIE) {
+                                    WatchedSecondaryButton(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            PlayPrimaryButton(Modifier.weight(1f))
+                            MyListSecondaryButton(Modifier)
+                            if (mediaItem.type == MediaType.MOVIE) {
+                                WatchedSecondaryButton(Modifier)
                             }
                         }
                     }
