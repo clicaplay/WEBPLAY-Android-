@@ -223,8 +223,8 @@ class WebplayMainViewModel(
      */
     fun loadTmdbExtraDetails(item: MediaItemEntity) {
         if (item.type == MediaType.LIVE_CHANNEL) return
-        val tmdbInt = item.tmdbId?.trim()?.toIntOrNull() ?: return
-        if (tmdbInt <= 0) return
+        val directTmdbInt = item.tmdbId?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        if (directTmdbInt == null && item.title.isBlank()) return
 
         val compositeKey = item.compositeId
         val existing = _tmdbDetailsCache.value[compositeKey]
@@ -245,10 +245,18 @@ class WebplayMainViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val extra = tmdbLogoResolver.getExtraDetails(
-                    tmdbId = tmdbInt,
+                val resolvedTmdbId = directTmdbInt ?: tmdbLogoResolver.searchTmdbIdByTitle(
+                    rawTitle = item.title,
                     mediaType = resolverMediaType
                 )
+                val extra = if (resolvedTmdbId != null && resolvedTmdbId > 0) {
+                    tmdbLogoResolver.getExtraDetails(
+                        tmdbId = resolvedTmdbId,
+                        mediaType = resolverMediaType
+                    )
+                } else {
+                    null
+                }
                 if (extra != null) {
                     val similarIds = extra.similar.map { it.tmdbId.toString() }.distinct()
                     val hideAdult = parentalState.value.isLocked
