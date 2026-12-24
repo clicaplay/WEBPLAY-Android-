@@ -30,7 +30,8 @@ enum class SyncFrequency(
 
     companion object {
         fun fromKey(key: String?): SyncFrequency {
-            return entries.firstOrNull { it.key == key } ?: MANUAL
+            // Ativo por padrão uma vez ao dia para manter novos conteúdos atualizados em segundo plano
+            return entries.firstOrNull { it.key == key } ?: DAILY
         }
     }
 }
@@ -54,7 +55,7 @@ enum class EpgSyncFrequency(
 }
 
 data class CatalogSyncSettingsState(
-    val frequency: SyncFrequency = SyncFrequency.MANUAL,
+    val frequency: SyncFrequency = SyncFrequency.DAILY,
     val wifiOnly: Boolean = false,
     val lastSyncTimestamp: Long? = null,
     val nextScheduledSyncTimestamp: Long? = null,
@@ -119,7 +120,7 @@ class CatalogSyncManager(context: Context) {
     }
 
     fun recordSyncCompleted(timestampMs: Long = System.currentTimeMillis(), message: String? = null) {
-        val freq = SyncFrequency.fromKey(prefs.getString(KEY_FREQUENCY, SyncFrequency.MANUAL.key))
+        val freq = SyncFrequency.fromKey(prefs.getString(KEY_FREQUENCY, SyncFrequency.DAILY.key))
         val nextTs = freq.intervalHours?.let { hours ->
             timestampMs + TimeUnit.HOURS.toMillis(hours)
         }
@@ -229,14 +230,16 @@ class CatalogSyncManager(context: Context) {
     }
 
     private fun loadState(): CatalogSyncSettingsState {
-        val freq = SyncFrequency.fromKey(prefs.getString(KEY_FREQUENCY, SyncFrequency.MANUAL.key))
+        val freq = SyncFrequency.fromKey(prefs.getString(KEY_FREQUENCY, SyncFrequency.DAILY.key))
         val wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
         val lastTs = prefs.getLong(KEY_LAST_SYNC_TS, -1L).takeIf { it > 0L }
         val storedNextTs = prefs.getLong(KEY_NEXT_SYNC_TS, -1L).takeIf { it > 0L }
         val nextTs = if (freq == SyncFrequency.MANUAL) {
             null
         } else {
-            storedNextTs ?: lastTs?.let { it + TimeUnit.HOURS.toMillis(freq.intervalHours ?: 24L) }
+            storedNextTs
+                ?: lastTs?.let { it + TimeUnit.HOURS.toMillis(freq.intervalHours ?: 24L) }
+                ?: (System.currentTimeMillis() + TimeUnit.HOURS.toMillis(freq.intervalHours ?: 24L))
         }
 
         val epgFreq = EpgSyncFrequency.fromKey(prefs.getString(KEY_EPG_FREQUENCY, EpgSyncFrequency.EVERY_12_HOURS.key))
