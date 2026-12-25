@@ -91,10 +91,7 @@ interface MediaDao {
 
     @Query("""
         SELECT m.category AS category,
-               COUNT(DISTINCT CASE
-                   WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
-                   ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-               END) AS itemCount
+               COUNT(*) AS itemCount
         FROM media_items m
         INNER JOIN servers s ON m.serverId = s.id
         WHERE s.isActive = 1
@@ -113,10 +110,6 @@ interface MediaDao {
           AND (:hideAdult = 0 OR m.isAdult = 0)
           AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
           AND (:type IS NULL OR m.type = :type)
-        GROUP BY CASE
-            WHEN m.type = 'LIVE_CHANNEL' AND m.logicalChannelKey != '' THEN 'live_' || m.logicalChannelKey
-            ELSE COALESCE(m.tmdbId, m.normalizedTitle || '_' || m.type)
-        END
         ORDER BY m.rowid DESC
         LIMIT :limit
     """)
@@ -124,27 +117,12 @@ interface MediaDao {
 
     @Query("""
         SELECT m.* FROM media_items m
-        INNER JOIN (
-            SELECT m2.compositeId AS bestId,
-                   MAX((CASE WHEN m2.posterUrl IS NOT NULL AND m2.posterUrl != '' THEN 1000.0 ELSE 0.0 END)
-                       + m2.rating) AS bestScore
-            FROM media_items m2
-            INNER JOIN servers s2 ON m2.serverId = s2.id
-            WHERE s2.isActive = 1
-              AND (:hideAdult = 0 OR m2.isAdult = 0)
-              AND (:selectedServerId IS NULL OR m2.serverId = :selectedServerId)
-              AND m2.type = :type
-            GROUP BY CASE
-                WHEN m2.type = 'LIVE_CHANNEL' AND m2.logicalChannelKey != '' THEN 'live_' || m2.logicalChannelKey
-                ELSE COALESCE(m2.tmdbId, m2.normalizedTitle || '_' || m2.type)
-            END
-        ) best ON m.compositeId = best.bestId
-        ORDER BY
-            CASE WHEN m.posterUrl IS NOT NULL AND m.posterUrl != '' THEN 0 ELSE 1 END,
-            CASE WHEN m.rating > 0 THEN 0 ELSE 1 END,
-            m.rating DESC,
-            CASE WHEN m.tmdbId IS NOT NULL AND m.tmdbId != '' THEN 0 ELSE 1 END,
-            m.rowid ASC
+        INNER JOIN servers s ON m.serverId = s.id
+        WHERE s.isActive = 1
+          AND (:hideAdult = 0 OR m.isAdult = 0)
+          AND (:selectedServerId IS NULL OR m.serverId = :selectedServerId)
+          AND m.type = :type
+        ORDER BY m.rating DESC, m.rowid DESC
         LIMIT :limit
     """)
     fun observeFeaturedItems(selectedServerId: Long?, type: MediaType, limit: Int, hideAdult: Boolean): Flow<List<MediaItemEntity>>

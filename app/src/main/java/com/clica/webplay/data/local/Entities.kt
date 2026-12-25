@@ -46,7 +46,10 @@ data class ServerEntity(
         Index("type"),
         Index("isAdult"),
         Index("logicalChannelKey"),
-        Index("rating")
+        Index("rating"),
+        Index(value = ["type", "isAdult", "serverId"]),
+        Index(value = ["type", "isAdult", "rating"]),
+        Index(value = ["category", "type", "isAdult"])
     ]
 )
 data class MediaItemEntity(

@@ -21,7 +21,7 @@ class Converters {
 
 @Database(
     entities = [ServerEntity::class, MediaItemEntity::class, WatchHistoryEntity::class, FavoriteEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -99,6 +99,14 @@ abstract class WebplayDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_type_isAdult_serverId ON media_items(type, isAdult, serverId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_type_isAdult_rating ON media_items(type, isAdult, rating)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_category_type_isAdult ON media_items(category, type, isAdult)")
+            }
+        }
+
         fun getInstance(context: Context): WebplayDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -106,7 +114,7 @@ abstract class WebplayDatabase : RoomDatabase() {
                     WebplayDatabase::class.java,
                     "webplay_sources.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
