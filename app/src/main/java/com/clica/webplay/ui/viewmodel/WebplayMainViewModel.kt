@@ -518,11 +518,34 @@ class WebplayMainViewModel(
         val cacheKey = params.serverId to effectiveHideAdult
         val hasValidCache = cachedHomeCacheKey == cacheKey
 
+        val snapKey = "${params.serverId}_${params.mediaType?.name}_$effectiveHideAdult"
+        val prevSnap = sectionSnapshotCache[snapKey]
+
+        fun deduplicateItems(items: List<MediaItemEntity>, limit: Int, preferPoster: Boolean = false): List<MediaItemEntity> {
+            if (items.isEmpty()) return emptyList()
+            val ordered = if (preferPoster) {
+                items.sortedBy { if (!it.posterUrl.isNullOrBlank()) 0 else 1 }
+            } else {
+                items
+            }
+            val seen = HashSet<String>(limit * 2)
+            val result = ArrayList<MediaItemEntity>(limit)
+            for (it in ordered) {
+                if (seen.add(contentGroupKey(it))) {
+                    result.add(it)
+                    if (result.size >= limit) break
+                }
+            }
+            return result
+        }
+
         val recentFlow = when {
             isLiveOnly -> flowOf(if (hasValidCache) cachedHomeRecent else emptyList())
             params.mediaType == null -> combine(
-                repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult),
-                repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 20, effectiveHideAdult)
+                repository.mediaDao.observeRecentItems(params.serverId, MediaType.MOVIE, 45, effectiveHideAdult)
+                    .onStart { emit(emptyList()) },
+                repository.mediaDao.observeRecentItems(params.serverId, MediaType.SERIES, 45, effectiveHideAdult)
+                    .onStart { emit(emptyList()) }
             ) { recentMovies, recentSeries ->
                 val mixed = mutableListOf<MediaItemEntity>()
                 val seenKeys = HashSet<String>()
@@ -540,24 +563,35 @@ class WebplayMainViewModel(
                 }
                 mixed
             }
-            else -> repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 20, effectiveHideAdult)
-        }
-        val moviesFlow = if (isLiveOnly || params.mediaType == MediaType.SERIES) {
+            else -> repository.mediaDao.observeRecentItems(params.serverId, params.mediaType, 50, effectiveHideAdult)
+                .map { deduplicateItems(it, 20) }
+        }.onStart { emit(prevSnap?.recent ?: if (hasValidCache) cachedHomeRecent else emptyList()) }
+
+        val moviesFlow = (if (isLiveOnly || params.mediaType == MediaType.SERIES) {
             flowOf(if (hasValidCache) cachedHomeMovies else emptyList())
         } else {
-            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.MOVIE, 20, effectiveHideAdult)
-        }
-        val seriesFlow = if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
+            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.MOVIE, 60, effectiveHideAdult)
+                .map { deduplicateItems(it, 20, preferPoster = true) }
+        }).onStart { emit(prevSnap?.movies ?: if (hasValidCache) cachedHomeMovies else emptyList()) }
+
+        val seriesFlow = (if (isLiveOnly || params.mediaType == MediaType.MOVIE) {
             flowOf(if (hasValidCache) cachedHomeSeries else emptyList())
         } else {
-            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.SERIES, 40, effectiveHideAdult)
-        }
-        val snapKey = "${params.serverId}_${params.mediaType?.name}_$effectiveHideAdult"
-        val prevSnap = sectionSnapshotCache[snapKey]
+            repository.mediaDao.observeFeaturedItems(params.serverId, MediaType.SERIES, 80, effectiveHideAdult)
+                .map { deduplicateItems(it, 40, preferPoster = true) }
+        }).onStart { emit(prevSnap?.series ?: if (hasValidCache) cachedHomeSeries else emptyList()) }
+
+        // Desacopla contagens pesadas do combine inicial: Home renderiza assim que Recentes/Destaques chegarem
+        val totalCountFlow = repository.mediaDao
+            .observeTotalCount(params.serverId, params.mediaType, effectiveHideAdult)
+            .onStart { emit(prevSnap?.totalCount ?: 0) }
+        val categoryCountsFlow = repository.mediaDao
+            .observeCategoryCounts(params.serverId, params.mediaType, effectiveHideAdult)
+            .onStart { emit(prevSnap?.categories ?: emptyList()) }
 
         combine(
-            repository.mediaDao.observeTotalCount(params.serverId, params.mediaType, effectiveHideAdult),
-            repository.mediaDao.observeCategoryCounts(params.serverId, params.mediaType, effectiveHideAdult),
+            totalCountFlow,
+            categoryCountsFlow,
             recentFlow,
             moviesFlow,
             seriesFlow
