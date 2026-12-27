@@ -478,6 +478,16 @@ internal fun WebplayPlayerScreen(
         showControls = true
     }
 
+    fun seekImmediateBy(deltaMs: Long) {
+        if (isLiveChannel) return
+        val basePos = if (isScrubbingTimeline) {
+            scrubTargetPositionMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(currentPositionMs)
+        }
+        applyScrubPosition(basePos + deltaMs)
+    }
+
     // Atualiza posição e duração periodicamente durante reprodução VOD e salva progresso a cada ~15s
     LaunchedEffect(exoPlayer, isLiveChannel, isPlaying, isScrubbingTimeline) {
         if (isLiveChannel) return@LaunchedEffect
@@ -1364,7 +1374,7 @@ internal fun WebplayPlayerScreen(
                             WebplayFocusOutlinedButton(
                                 text = "-10s",
                                 icon = Icons.Default.FastRewind,
-                                onClick = { stepTimelineBy(-10_000L) }
+                                onClick = { seekImmediateBy(-10_000L) }
                             )
                             WebplayFocusButton(
                                 text = if (isPlaying) "Pausar" else "Reproduzir",
@@ -1375,7 +1385,7 @@ internal fun WebplayPlayerScreen(
                             WebplayFocusOutlinedButton(
                                 text = "+10s",
                                 icon = Icons.Default.FastForward,
-                                onClick = { stepTimelineBy(10_000L) }
+                                onClick = { seekImmediateBy(10_000L) }
                             )
                             if (isScrubbingTimeline) {
                                 WebplayFocusButton(
