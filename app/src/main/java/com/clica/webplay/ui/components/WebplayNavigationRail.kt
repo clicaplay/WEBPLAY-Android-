@@ -297,7 +297,7 @@ private fun WebplayRailItem(
             imageVector = if (isSelected || itemFocused) destination.selectedIcon else destination.unselectedIcon,
             contentDescription = destination.label,
             tint = contentColor,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(25.dp)
         )
 
         AnimatedVisibility(

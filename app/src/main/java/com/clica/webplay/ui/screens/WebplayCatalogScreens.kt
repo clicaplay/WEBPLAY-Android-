@@ -542,7 +542,7 @@ internal fun LiveChannelsScreen(
                         onSetFavoritesFilter(true)
                         onSelectCategory(null)
                     },
-                    modifier = Modifier.width(214.dp)
+                    modifier = Modifier.width(232.dp)
                 )
             }
 
@@ -847,7 +847,7 @@ private fun LiveChannelRowCard(
                     Text(
                         text = displayName,
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -855,14 +855,14 @@ private fun LiveChannelRowCard(
                     )
                     if (channel.qualityLabel.isNotBlank()) {
                         Surface(
-                            color = AccentRed.copy(alpha = 0.22f),
+                            color = AccentRed.copy(alpha = 0.28f),
                             shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.6f))
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.75f))
                         ) {
                             Text(
                                 text = channel.qualityLabel,
                                 color = Color.White,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -880,8 +880,8 @@ private fun LiveChannelRowCard(
                     ) {
                         Text(
                             text = currentProg.title,
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -889,8 +889,8 @@ private fun LiveChannelRowCard(
                         )
                         Text(
                             text = "${EpgRepository.formatTimeLocal(currentProg.startTimeMs)}–${EpgRepository.formatTimeLocal(currentProg.endTimeMs)}",
-                            color = TextSecondary,
-                            fontSize = 10.sp
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -912,8 +912,8 @@ private fun LiveChannelRowCard(
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = "A seguir: ${EpgRepository.formatTimeLocal(nextProg.startTimeMs)} ${nextProg.title}",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -922,8 +922,8 @@ private fun LiveChannelRowCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Programação indisponível",
-                        color = TextSecondary.copy(alpha = 0.78f),
-                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

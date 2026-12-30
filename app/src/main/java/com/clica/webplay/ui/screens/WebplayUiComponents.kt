@@ -211,21 +211,21 @@ internal fun PremiumFilterPill(
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         color = when {
-            isFocused -> AccentRed
-            selected -> AccentRed
+            isFocused -> Color(0xFFB71C1C)
+            selected -> Color(0xFFC62828)
             else -> BgGraphite
         },
         shape = RoundedCornerShape(20.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (statusOnline != null) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(8.dp)
                         .background(
                             color = if (statusOnline) StatusOnline else StatusOffline,
                             shape = CircleShape
@@ -235,7 +235,7 @@ internal fun PremiumFilterPill(
             Text(
                 text = text,
                 color = Color.White,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -679,7 +679,7 @@ internal fun LeftCategorySidebar(
             state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (onSelectFavorites != null) {
                 item(key = "cat_sidebar_favorites") {
@@ -714,7 +714,7 @@ internal fun LeftCategorySidebar(
             items(categories, key = { "cat_side_${it.category}" }) { cat ->
                 val isSelectedCat = activeCategoryName == cat.category
                 CategorySidebarRow(
-                    label = cat.category,
+                    label = formatCategoryDisplayLabel(cat.category),
                     count = cat.itemCount,
                     selected = isSelectedCat,
                     onClick = { onSelectCategory(cat.category) },
@@ -727,6 +727,16 @@ internal fun LeftCategorySidebar(
             }
         }
     }
+}
+
+private val redundantCategoryPrefixRegex = Regex(
+    """^(?:canais|filmes|s[eé]ries|tv|ao\s*vivo)\s*[|\-–:]\s*""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun formatCategoryDisplayLabel(rawCategory: String): String {
+    val stripped = rawCategory.trim().replace(redundantCategoryPrefixRegex, "").trim()
+    return if (stripped.length >= 2) stripped else rawCategory.trim()
 }
 
 @Composable
@@ -748,13 +758,13 @@ private fun CategorySidebarRow(
             .clip(RoundedCornerShape(8.dp))
             .background(
                 when {
-                    isFocused -> AccentRed
-                    selected -> AccentRed.copy(alpha = 0.34f)
+                    isFocused -> Color(0xFFB71C1C)
+                    selected -> AccentRed.copy(alpha = 0.28f)
                     else -> Color.Transparent
                 }
             )
             .border(
-                width = if (isFocused) 2.dp else if (selected) 1.5.dp else 0.dp,
+                width = if (isFocused) 2.5.dp else if (selected) 1.5.dp else 0.dp,
                 color = when {
                     isFocused -> Color.White
                     selected -> AccentRed
@@ -763,7 +773,7 @@ private fun CategorySidebarRow(
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -772,14 +782,14 @@ private fun CategorySidebarRow(
                 imageVector = leadingIcon,
                 contentDescription = null,
                 tint = if (isFocused) Color.White else leadingIconTint,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(
             text = label,
-            color = if (isFocused || selected) Color.White else TextSecondary,
-            fontSize = 12.sp,
+            color = if (isFocused || selected) Color.White else Color.White.copy(alpha = 0.84f),
+            fontSize = 14.sp,
             fontWeight = if (isFocused || selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -789,8 +799,8 @@ private fun CategorySidebarRow(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = count.toString(),
-                color = if (isFocused) Color.White else TextSecondary.copy(alpha = 0.75f),
-                fontSize = 10.sp,
+                color = if (isFocused) Color.White else TextSecondary.copy(alpha = 0.88f),
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
